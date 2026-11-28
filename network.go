@@ -16,7 +16,7 @@ type Network struct {
 }
 
 // NewNetwork creates a network with an empty body branch.
-// Branches and output heads are optional.
+// Child branches and output heads are optional.
 func NewNetwork(signature string, inputShape Shape) (*Network, error) {
 	if inputShape == nil {
 		return nil, fmt.Errorf("%w: network input shape is nil", ErrInvalidInput)
