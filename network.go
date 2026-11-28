@@ -16,13 +16,11 @@ type Network struct {
 	Branches []*Branch
 
 	// OutputHeads contains optional outputs associated with branches.
-	OutputHeads map[HeadID]*Head
+	OutputHeads map[OutputHeadID]*OutputHead
 }
 
-// NewNetwork creates a headless Network with an empty body branch.
-//
-// Additional branches and output heads are optional and can be added directly
-// to the returned Network or constructed with Builder.
+// NewNetwork creates a network with an empty body branch.
+// Branches and output heads are optional.
 func NewNetwork(signature string, inputShape Shape) (*Network, error) {
 	if inputShape == nil {
 		return nil, fmt.Errorf("%w: network input shape is nil", ErrInvalidInput)
@@ -32,14 +30,13 @@ func NewNetwork(signature string, inputShape Shape) (*Network, error) {
 	}
 
 	body := NewBranch(BodyBranchID, nil)
-	network := &Network{
+	return &Network{
 		signature:   signature,
 		inputShape:  inputShape.Clone(),
 		Body:        body,
 		Branches:    []*Branch{body},
-		OutputHeads: make(map[HeadID]*Head),
-	}
-	return network, nil
+		OutputHeads: make(map[OutputHeadID]*OutputHead),
+	}, nil
 }
 
 // Signature returns the network signature.
@@ -98,14 +95,14 @@ func (n *Network) clearTrainingCaches() {
 }
 
 // Predict evaluates the network and returns predictions for all configured output heads.
-func (n *Network) Predict(input *Tensor) (map[HeadID]*Tensor, error) {
+func (n *Network) Predict(input *Tensor) (map[OutputHeadID]*Tensor, error) {
 	predictions, _, err := n.forward(input, false)
 	return predictions, err
 }
 
 // forward evaluates branches in parent-before-child order.
-// The second result contains each branch's raw output, before any output-head transformation.
-func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[HeadID]*Tensor, map[*Branch]*Tensor, error) {
+// The second result contains each branch's raw output before output-head transformation.
+func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[OutputHeadID]*Tensor, map[*Branch]*Tensor, error) {
 	if n == nil {
 		return nil, nil, fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
 	}
@@ -133,18 +130,18 @@ func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[HeadID]*T
 
 	ordered := n.orderedBranches()
 	headByBranch := make(map[*Branch]struct {
-		id   HeadID
-		head *Head
+		id   OutputHeadID
+		head *OutputHead
 	}, len(n.OutputHeads))
 	for headID, head := range n.OutputHeads {
 		headByBranch[head.Branch] = struct {
-			id   HeadID
-			head *Head
+			id   OutputHeadID
+			head *OutputHead
 		}{id: headID, head: head}
 	}
 
 	branchOutputs := make(map[*Branch]*Tensor, len(ordered))
-	predictions := make(map[HeadID]*Tensor, len(n.OutputHeads))
+	predictions := make(map[OutputHeadID]*Tensor, len(n.OutputHeads))
 
 	for _, branch := range ordered {
 		var branchInput *Tensor
@@ -185,12 +182,10 @@ func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[HeadID]*T
 	return predictions, branchOutputs, nil
 }
 
-// Learn evaluates the network, computes selected output-head objectives,
+// Learn evaluates the network, computes the selected output-head objectives,
 // back-propagates their combined gradients through the branch tree, and updates parameters.
-//
-// Only heads present in objectives participate in learning. A head-specific default
-// loss is used when the corresponding objective does not supply a Loss.
-func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer Optimizer) (*LearningResult, error) {
+// Loss functions and weights are configured on OutputHead.
+func (n *Network) Learn(input *Tensor, optimizer Optimizer, objectives ...LearningObjective) (*LearningResult, error) {
 	if n == nil {
 		return nil, fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
 	}
@@ -213,31 +208,36 @@ func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer 
 		return nil, fmt.Errorf("%w: optimizer is nil", ErrInvalidInput)
 	}
 
-	// Validate all learning objectives before running forward propagation.
-	losses := make(map[HeadID]Loss, len(objectives))
-	for headID, objective := range objectives {
-		head, exists := n.OutputHeads[headID]
-		if !exists || head == nil {
-			return nil, fmt.Errorf("%w: no output head with ID %q", ErrInvalidOutputHead, headID)
+	headsByID := make(map[OutputHeadID]*OutputHead, len(n.OutputHeads))
+	for headID, head := range n.OutputHeads {
+		headsByID[headID] = head
+	}
+
+	// Validate objectives and loss compatibility before forward propagation.
+	selectedHeads := make(map[OutputHeadID]*OutputHead, len(objectives))
+	for _, objective := range objectives {
+		if objective.OutputHeadID == "" {
+			return nil, fmt.Errorf("%w: learning objective has an empty output head ID", ErrInvalidInput)
 		}
 		if objective.Target == nil {
-			return nil, fmt.Errorf("%w: target for output head %q is nil", ErrInvalidInput, headID)
+			return nil, fmt.Errorf("%w: target for output head %q is nil", ErrInvalidInput, objective.OutputHeadID)
+		}
+		head, exists := headsByID[objective.OutputHeadID]
+		if !exists {
+			return nil, fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, objective.OutputHeadID)
+		}
+		if _, duplicate := selectedHeads[objective.OutputHeadID]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate learning objective for output head %q", ErrInvalidInput, objective.OutputHeadID)
+		}
+		if head.Loss() == nil {
+			return nil, fmt.Errorf("%w: no loss configured for output head %q", ErrInvalidOutputHead, objective.OutputHeadID)
 		}
 
-		loss := objective.Loss
-		if loss == nil {
-			loss = head.Loss()
-		}
-		if loss == nil {
-			return nil, fmt.Errorf("%w: no loss configured for output head %q", ErrInvalidOutputHead, headID)
-		}
-		losses[headID] = loss
-
-		_, usesSoftmaxCrossEntropy := loss.(SoftmaxCrossEntropyLoss)
+		_, usesSoftmaxCrossEntropy := head.Loss().(SoftmaxCrossEntropyLoss)
 		if head.SoftmaxTransformation() && !usesSoftmaxCrossEntropy {
 			return nil, fmt.Errorf(
 				"network learn: output head %q uses softmax transformation; SoftmaxCrossEntropyLoss is required",
-				headID,
+				objective.OutputHeadID,
 			)
 		}
 		if usesSoftmaxCrossEntropy && head.Transformation != nil && !head.SoftmaxTransformation() {
@@ -252,6 +252,15 @@ func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer 
 				)
 			}
 		}
+		if head.Transformation != nil {
+			if _, ok := head.Transformation.(DifferentiableTransformation); !ok && !usesSoftmaxCrossEntropy {
+				return nil, fmt.Errorf(
+					"%w: transformation %q does not support backward propagation",
+					ErrInvalidOutputHead, head.Transformation.TypeID(),
+				)
+			}
+		}
+		selectedHeads[objective.OutputHeadID] = head
 	}
 
 	predictions, branchOutputs, err := n.forward(input, true)
@@ -259,16 +268,16 @@ func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer 
 		return nil, err
 	}
 
-	headLosses := make(map[HeadID]float64, len(objectives))
+	outputHeadLosses := make(map[OutputHeadID]float64, len(objectives))
 	totalLoss := 0.0
 	branchGradients := make(map[*Branch]*Tensor, len(objectives))
 
 	// Each selected output head contributes a gradient at its branch output.
-	for headID, objective := range objectives {
-		head := n.OutputHeads[headID]
-		loss := losses[headID]
+	for _, objective := range objectives {
+		head := selectedHeads[objective.OutputHeadID]
+		loss := head.Loss()
 
-		lossInput := predictions[headID]
+		lossInput := predictions[objective.OutputHeadID]
 		_, usesSoftmaxCrossEntropy := loss.(SoftmaxCrossEntropyLoss)
 		if usesSoftmaxCrossEntropy {
 			lossInput = branchOutputs[head.Branch]
@@ -276,32 +285,32 @@ func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer 
 
 		lossValue, err := loss.Forward(lossInput, objective.Target)
 		if err != nil {
-			return nil, fmt.Errorf("network learn: loss for output head %q: %w", headID, err)
+			return nil, fmt.Errorf("network learn: loss for output head %q: %w", objective.OutputHeadID, err)
 		}
-		headLosses[headID] = lossValue
-		totalLoss += objective.Weight * lossValue
+		outputHeadLosses[objective.OutputHeadID] = lossValue
+		totalLoss += head.LossWeight() * lossValue
 
 		lossGradient, err := loss.Gradient(lossInput, objective.Target)
 		if err != nil {
-			return nil, fmt.Errorf("network learn: gradient for output head %q: %w", headID, err)
+			return nil, fmt.Errorf("network learn: gradient for output head %q: %w", objective.OutputHeadID, err)
 		}
-		if objective.Weight != 1 {
-			lossGradient = lossGradient.MulScalar(objective.Weight)
+		if weight := head.LossWeight(); weight != 1 {
+			lossGradient = lossGradient.MulScalar(weight)
 		}
 
 		var branchGradient *Tensor
 		if usesSoftmaxCrossEntropy && head.SoftmaxTransformation() {
-			// This loss already returns the gradient with respect to raw logits.
+			// SoftmaxCrossEntropyLoss already returns the gradient with respect to raw logits.
 			branchGradient = lossGradient
 		} else {
 			branchGradient, err = head.Backward(lossGradient)
 			if err != nil {
-				return nil, fmt.Errorf("network learn: output head %q backward: %w", headID, err)
+				return nil, fmt.Errorf("network learn: output head %q backward: %w", objective.OutputHeadID, err)
 			}
 		}
 
 		if err := accumulateGradient(branchGradients, head.Branch, branchGradient); err != nil {
-			return nil, fmt.Errorf("network learn: output head %q gradient: %w", headID, err)
+			return nil, fmt.Errorf("network learn: output head %q gradient: %w", objective.OutputHeadID, err)
 		}
 	}
 
@@ -348,9 +357,9 @@ func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer 
 
 	succeeded = true
 	return &LearningResult{
-		Predictions: predictions,
-		HeadsLoss:   headLosses,
-		TotalLoss:   totalLoss,
+		Predictions:     predictions,
+		OutputHeadLosses: outputHeadLosses,
+		TotalLoss:       totalLoss,
 	}, nil
 }
 
@@ -376,21 +385,21 @@ func accumulateGradient(gradients map[*Branch]*Tensor, branch *Branch, gradient 
 	return nil
 }
 
-// ModelDTO returns the current network architecture and parameters in model format version 2.
+// ModelDTO returns the network architecture and parameters in the current unfinished format version 1.
 func (n *Network) ModelDTO() *ModelDTO {
 	if n == nil {
 		return nil
 	}
 
 	model := &ModelDTO{
-		FormatVersion: CurrentModelFormatVersion,
+		FormatVersion: ModelFormatVersion,
 		Metadata: &MetadataDTO{
 			Signature: n.signature,
 		},
 		Specification: &SpecificationDTO{
 			InputShape:  n.inputShape.Clone(),
 			Branches:    make([]*BranchSpecificationDTO, 0, len(n.Branches)),
-			OutputHeads: make(map[HeadID]*OutputHeadSpecificationDTO, len(n.OutputHeads)),
+			OutputHeads: make(map[OutputHeadID]*OutputHeadSpecificationDTO, len(n.OutputHeads)),
 		},
 		Parameters: &ParametersDTO{
 			Branches: make(map[BranchID][]*LayerParametersDTO, len(n.Branches)),
@@ -424,12 +433,13 @@ func (n *Network) ModelDTO() *ModelDTO {
 			continue
 		}
 		headSpec := &OutputHeadSpecificationDTO{
-			BranchID: head.Branch.ID,
+			BranchID:   head.Branch.ID,
+			LossWeight: head.LossWeight(),
 		}
 		if head.Transformation != nil {
 			headSpec.Transformation = head.Transformation.TypeID()
 		}
-		if loss, ok := head.loss.(LossWithTypeID); ok {
+		if loss, ok := head.Loss().(LossWithTypeID); ok {
 			headSpec.LossTypeID = loss.TypeID()
 		}
 		model.Specification.OutputHeads[headID] = headSpec

@@ -2,7 +2,7 @@
 
 NeuralJGo is a toy/sandbox Go module implementing a minimal neural network from scratch. It is primarily intended for experimentation, learning, and exploring neural network concepts.
 
-A network is structured as a tree of public branches. The root branch is available through `Network.Body` and is also included in `Network.Branches`. Every other branch identifies its parent. Output heads are optional and each output head refers to one branch; a branch can exist without an output head.
+A network is structured as a tree of public branches. The root branch is available through `Network.Body` and is also included in `Network.Branches`. Every other branch identifies its parent. Output heads are optional; each output head refers to exactly one branch, and a branch can exist without an output head.
 
 # Install
 
@@ -12,7 +12,7 @@ go get github.com/jedwabny/neuraljgo
 
 # Example (EMNIST)
 
-## Initialize a network with the builder
+## Initialize a network
 
 ```go
 signature := "emnist-letters"
@@ -23,11 +23,34 @@ nn, err := neuraljgo.NewBuilder(signature, inputShape).
     AddFlattenLayer().
     AddDenseLayer(512, neuraljgo.ReLUActivation{}).
     AddDenseLayer(256, neuraljgo.ReLUActivation{}).
-    AddHead(neuraljgo.ClassificationHead).
-    AddHeadDenseLayer(neuraljgo.ClassificationHead, outputClasses, neuraljgo.LinearActivation{}).
-    WithHeadSoftmaxTransformation(neuraljgo.ClassificationHead).
-    WithHeadLoss(neuraljgo.ClassificationHead, neuraljgo.SoftmaxCrossEntropyLoss{}).
+    AddBranch("classification", neuraljgo.BodyBranchID).
+    AddBranchDenseLayer("classification", outputClasses, neuraljgo.LinearActivation{}).
+    AddOutputHead(
+        neuraljgo.ClassificationOutputHeadID,
+        "classification",
+        neuraljgo.WithSoftmaxTransformation(),
+        neuraljgo.WithLoss(neuraljgo.SoftmaxCrossEntropyLoss{}),
+        neuraljgo.WithLossWeight(1),
+    ).
     Build()
+if err != nil {
+    return err
+}
+```
+
+## Learn
+
+Loss functions and their weights are configured on output heads. Each learning objective only supplies an output-head identifier and its target.
+
+```go
+result, err := nn.Learn(
+    input,
+    optimizer,
+    neuraljgo.NewLearningObjective(
+        neuraljgo.ClassificationOutputHeadID,
+        target,
+    ),
+)
 ```
 
 ## Construct branches directly
@@ -62,9 +85,15 @@ if err := nn.AddBranch(auxiliary); err != nil {
     return err
 }
 
-if err := nn.AddOutputHead(neuraljgo.PolicyHead, features); err != nil {
+if err := nn.AddOutputHead(
+    neuraljgo.PolicyOutputHeadID,
+    features,
+    neuraljgo.WithLoss(neuraljgo.MSELoss{}),
+    neuraljgo.WithLossWeight(0.5),
+); err != nil {
     return err
 }
+
 if err := nn.Validate(); err != nil {
     return err
 }

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestNewNetworkIsHeadlessWithRootBody(t *testing.T) {
+func TestNewNetworkCreatesRootBodyAndNoOutputHeads(t *testing.T) {
 	network, err := NewNetwork("headless", NewShape(3))
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func TestNewNetworkIsHeadlessWithRootBody(t *testing.T) {
 		t.Fatalf("expected Branches to contain only Body, got %d branches", len(network.Branches))
 	}
 	if len(network.OutputHeads) != 0 {
-		t.Fatalf("new network must be headless, got %d heads", len(network.OutputHeads))
+		t.Fatalf("new network must have no output heads, got %d", len(network.OutputHeads))
 	}
 	if err := network.Validate(); err != nil {
 		t.Fatalf("headless network should be valid: %v", err)
@@ -54,7 +54,7 @@ func TestNetworkValidateAllowsArbitraryBranchSliceOrder(t *testing.T) {
 	}
 }
 
-func TestNetworkAddOutputHeadEnforcesOneHeadPerBranch(t *testing.T) {
+func TestNetworkAddOutputHeadEnforcesOneOutputHeadPerBranch(t *testing.T) {
 	network, err := NewNetwork("heads", NewShape(3))
 	if err != nil {
 		t.Fatal(err)
@@ -64,10 +64,10 @@ func TestNetworkAddOutputHeadEnforcesOneHeadPerBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := network.AddOutputHead(PolicyHead, branch); err != nil {
+	if err := network.AddOutputHead(PolicyOutputHeadID, branch); err != nil {
 		t.Fatal(err)
 	}
-	if err := network.AddOutputHead(ValueHead, branch); !errors.Is(err, ErrInvalidOutputHead) {
+	if err := network.AddOutputHead(ValueOutputHeadID, branch); !errors.Is(err, ErrInvalidOutputHead) {
 		t.Fatalf("expected ErrInvalidOutputHead, got %v", err)
 	}
 }
@@ -99,7 +99,7 @@ func TestBuilderBuildsHeadlessNetworkWithNestedBranches(t *testing.T) {
 		AddBranchDenseLayer("features", 2, ReLUActivation{}).
 		AddBranch("auxiliary", BodyBranchID).
 		AddBranch("policy-path", "features").
-		AddOutputHead(PolicyHead, "policy-path")
+		AddOutputHead(PolicyOutputHeadID, "policy-path", WithLoss(MSELoss{}), WithLossWeight(0.75))
 
 	network, err := builder.Build()
 	if err != nil {
@@ -108,29 +108,41 @@ func TestBuilderBuildsHeadlessNetworkWithNestedBranches(t *testing.T) {
 	if len(network.OutputHeads) != 1 {
 		t.Fatalf("expected one output head, got %d", len(network.OutputHeads))
 	}
-	if network.OutputHeads[PolicyHead].Branch.ID != "policy-path" {
-		t.Fatalf("output head is associated with the wrong branch")
+	head := network.OutputHeads[PolicyOutputHeadID]
+	if head.Branch.ID != "policy-path" {
+		t.Fatal("output head is associated with the wrong branch")
+	}
+	if head.LossWeight() != 0.75 {
+		t.Fatalf("unexpected output-head loss weight: %v", head.LossWeight())
 	}
 	if len(network.Branches) != 4 {
 		t.Fatalf("expected body and three branches, got %d", len(network.Branches))
 	}
 }
 
-func TestNetworkModelDTOBranchRoundTrip(t *testing.T) {
+func TestNetworkModelDTORoundTrip(t *testing.T) {
 	builder := NewBuilder("round-trip", NewShape(3)).
 		AddDenseLayer(4, LinearActivation{}).
 		AddBranch("policy-path", BodyBranchID).
 		AddBranchDenseLayer("policy-path", 2, LinearActivation{}).
-		AddOutputHead(PolicyHead, "policy-path").
-		WithHeadSoftmaxTransformation(PolicyHead).
-		WithHeadLoss(PolicyHead, MSELoss{})
+		AddOutputHead(
+			PolicyOutputHeadID,
+			"policy-path",
+			WithSoftmaxTransformation(),
+			WithLoss(SoftmaxCrossEntropyLoss{}),
+			WithLossWeight(0.65),
+		)
 
 	network, err := builder.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	restored, err := BuildFromModel(network.ModelDTO())
+	model := network.ModelDTO()
+	if model.FormatVersion != ModelFormatVersion {
+		t.Fatalf("unexpected model format version: %d", model.FormatVersion)
+	}
+	restored, err := BuildFromModel(model)
 	if err != nil {
 		t.Fatalf("failed to restore model: %v", err)
 	}
@@ -140,15 +152,77 @@ func TestNetworkModelDTOBranchRoundTrip(t *testing.T) {
 	if len(restored.Branches) != 2 {
 		t.Fatalf("expected two branches after restore, got %d", len(restored.Branches))
 	}
-	if !restored.OutputHeads[PolicyHead].SoftmaxTransformation() {
+
+	head := restored.OutputHeads[PolicyOutputHeadID]
+	if head == nil || !head.SoftmaxTransformation() {
 		t.Fatal("softmax output transformation was not restored")
 	}
-	if _, ok := restored.OutputHeads[PolicyHead].Loss().(MSELoss); !ok {
-		t.Fatal("default output-head loss was not restored")
+	if _, ok := head.Loss().(SoftmaxCrossEntropyLoss); !ok {
+		t.Fatal("output-head loss was not restored")
+	}
+	if head.LossWeight() != 0.65 {
+		t.Fatalf("output-head loss weight was not restored: %v", head.LossWeight())
 	}
 }
 
-func TestForwardFailureClearsCachesForAllBranches(t *testing.T) {
+func TestLearnUsesOutputHeadLossWeightsAcrossBranches(t *testing.T) {
+	builder := NewBuilder("multi-head", NewShape(2)).
+		AddDenseLayer(3, LinearActivation{}).
+		AddBranch("policy", BodyBranchID).
+		AddBranchDenseLayer("policy", 2, LinearActivation{}).
+		AddOutputHead(PolicyOutputHeadID, "policy", WithLoss(MSELoss{}), WithLossWeight(0.5)).
+		AddBranch("value", BodyBranchID).
+		AddBranchDenseLayer("value", 1, LinearActivation{}).
+		AddOutputHead(ValueOutputHeadID, "value", WithLoss(MSELoss{}), WithLossWeight(2))
+
+	network, err := builder.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	optimizer, err := NewSGDOptimizer(0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	input := NewVector([]float64{0.25, -0.5})
+	result, err := network.Learn(
+		input,
+		optimizer,
+		NewLearningObjective(PolicyOutputHeadID, NewVector([]float64{1, 0})),
+		NewLearningObjective(ValueOutputHeadID, NewVector([]float64{0.25})),
+	)
+	if err != nil {
+		t.Fatalf("learning failed: %v", err)
+	}
+
+	if len(result.Predictions) != 2 {
+		t.Fatalf("expected two predictions, got %d", len(result.Predictions))
+	}
+	if len(result.OutputHeadLosses) != 2 {
+		t.Fatalf("expected two output-head losses, got %d", len(result.OutputHeadLosses))
+	}
+	expectedTotal := 0.5*result.OutputHeadLosses[PolicyOutputHeadID] +
+		2*result.OutputHeadLosses[ValueOutputHeadID]
+	if result.TotalLoss != expectedTotal {
+		t.Fatalf("unexpected weighted total loss: got %v, want %v", result.TotalLoss, expectedTotal)
+	}
+}
+
+func TestOutputHeadCanBeAttachedToBodyBranch(t *testing.T) {
+	builder := NewBuilder("body-output", NewShape(2)).
+		AddDenseLayer(1, LinearActivation{}).
+		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
+
+	network, err := builder.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if network.OutputHeads[DefaultOutputHeadID].Branch != network.Body {
+		t.Fatal("output head was not attached to the body branch")
+	}
+}
+
+func TestForwardFailureClearsCachesAcrossBranches(t *testing.T) {
 	network, err := NewNetwork("cache-clear", NewShape(3))
 	if err != nil {
 		t.Fatal(err)
@@ -188,50 +262,5 @@ func TestForwardFailureClearsCachesForAllBranches(t *testing.T) {
 	}
 	if second.TrainingCache() != nil {
 		t.Fatal("failing branch layer retained a training cache after forward failure")
-	}
-}
-
-func TestBuildFromModelV1MigratesLegacyHeadsToBranches(t *testing.T) {
-	model := &ModelDTO{
-		FormatVersion: 1,
-		Metadata: &MetadataDTO{
-			Signature: "legacy",
-		},
-		Specification: &SpecificationDTO{
-			InputShape: NewShape(3),
-			BodyLayers: []*LayerSpecificationDTO{},
-			OutputHeads: map[HeadID]*HeadSpecificationDTO{
-				PolicyHead: {
-					HeadLayers:            []*LayerSpecificationDTO{},
-					SoftmaxTransformation: true,
-				},
-			},
-		},
-		Parameters: &ParametersDTO{
-			BodyLayers: []*LayerParametersDTO{},
-			OutputHeads: map[HeadID]*HeadParametersDTO{
-				PolicyHead: {
-					HeadLayers: []*LayerParametersDTO{},
-				},
-			},
-		},
-	}
-
-	network, err := BuildFromModel(model)
-	if err != nil {
-		t.Fatalf("failed to restore version 1 model: %v", err)
-	}
-	if len(network.Branches) != 2 {
-		t.Fatalf("expected legacy head to become a branch, got %d branches", len(network.Branches))
-	}
-	head := network.OutputHeads[PolicyHead]
-	if head == nil || head.Branch == nil {
-		t.Fatal("legacy output head was not associated with a branch")
-	}
-	if !head.SoftmaxTransformation() {
-		t.Fatal("legacy softmax transformation was not restored")
-	}
-	if err := network.Validate(); err != nil {
-		t.Fatalf("migrated network is invalid: %v", err)
 	}
 }

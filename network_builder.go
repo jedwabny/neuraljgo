@@ -1,8 +1,6 @@
 package neuraljgo
 
-import (
-	"fmt"
-)
+import "fmt"
 
 type Builder struct {
 	network    *Network
@@ -10,9 +8,7 @@ type Builder struct {
 }
 
 // NewBuilder creates a Network builder with the given signature and input shape.
-//
 // An input shape represents one input sample and excludes any batch dimension.
-// A new builder starts with an empty body branch. Output heads are optional.
 func NewBuilder(signature string, inputShape Shape) *Builder {
 	builder := &Builder{}
 	network, err := NewNetwork(signature, inputShape)
@@ -25,7 +21,7 @@ func NewBuilder(signature string, inputShape Shape) *Builder {
 }
 
 // Build validates the configured network, initializes its layers and returns it.
-// A network may contain only a body branch and no output heads.
+// A network may contain only an empty body branch, with no child branches or output heads.
 func (b *Builder) Build() (*Network, error) {
 	if err := b.validateBuilderState(); err != nil {
 		return nil, err
@@ -70,7 +66,7 @@ func (b *Builder) AddFlattenLayer() *Builder {
 }
 
 // AddBranch creates a branch whose input comes from the specified parent branch.
-// Use BodyBranchID to create a branch directly from the network body.
+// Use BodyBranchID to create a branch directly from the body.
 func (b *Builder) AddBranch(branchID BranchID, parentID BranchID) *Builder {
 	if !b.isValidBuilderState() {
 		return b
@@ -143,8 +139,9 @@ func (b *Builder) AddBranchSoftmaxLayer(branchID BranchID) *Builder {
 	return b
 }
 
-// AddOutputHead associates an output head with an existing branch.
-func (b *Builder) AddOutputHead(headID HeadID, branchID BranchID) *Builder {
+// AddOutputHead associates an output head with an existing branch and applies its options.
+// A branch can have at most one output head.
+func (b *Builder) AddOutputHead(outputHeadID OutputHeadID, branchID BranchID, options ...OutputHeadOption) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
@@ -153,93 +150,9 @@ func (b *Builder) AddOutputHead(headID HeadID, branchID BranchID) *Builder {
 		b.setBuilderError(fmt.Errorf("%w: branch %q does not exist", ErrInvalidBranch, branchID))
 		return b
 	}
-	if err := b.network.AddOutputHead(headID, branch); err != nil {
+	if err := b.network.AddOutputHead(outputHeadID, branch, options...); err != nil {
 		b.setBuilderError(err)
 	}
-	return b
-}
-
-// AddHead creates a child branch of the body and associates an output head with it.
-// It is retained as a convenience for the common body-plus-head architecture.
-func (b *Builder) AddHead(headID HeadID) *Builder {
-	if !b.isValidBuilderState() {
-		return b
-	}
-	branchID := BranchID("head/" + string(headID))
-	if _, exists := b.network.Branch(branchID); exists {
-		b.setBuilderError(fmt.Errorf("%w: branch %q already exists", ErrInvalidBranch, branchID))
-		return b
-	}
-	if err := b.network.AddBranch(NewBranch(branchID, b.network.Body)); err != nil {
-		b.setBuilderError(err)
-		return b
-	}
-	if err := b.network.AddOutputHead(headID, b.network.Branches[len(b.network.Branches)-1]); err != nil {
-		b.setBuilderError(err)
-	}
-	return b
-}
-
-// AddHeadDenseLayer appends a Dense layer to the branch associated with headID.
-func (b *Builder) AddHeadDenseLayer(headID HeadID, size int, activation Activation) *Builder {
-	if !b.isValidBuilderState() {
-		return b
-	}
-	head, ok := b.network.OutputHeads[headID]
-	if !ok || head == nil {
-		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
-		return b
-	}
-	if err := b.addDenseLayer(head.Branch, size, activation); err != nil {
-		b.setBuilderError(err)
-	}
-	return b
-}
-
-// AddHeadSoftmaxLayer appends an ordinary Softmax layer to the branch associated with headID.
-func (b *Builder) AddHeadSoftmaxLayer(headID HeadID) *Builder {
-	if !b.isValidBuilderState() {
-		return b
-	}
-	head, ok := b.network.OutputHeads[headID]
-	if !ok || head == nil {
-		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
-		return b
-	}
-	return b.AddBranchSoftmaxLayer(head.Branch.ID)
-}
-
-// WithHeadSoftmaxTransformation configures the output-head-only Softmax transformation.
-// The transformation is not an ordinary branch layer.
-func (b *Builder) WithHeadSoftmaxTransformation(headID HeadID) *Builder {
-	if !b.isValidBuilderState() {
-		return b
-	}
-	head, ok := b.network.OutputHeads[headID]
-	if !ok || head == nil {
-		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
-		return b
-	}
-	head.SetTransformation(NewSoftmaxTransformation())
-	return b
-}
-
-// WithHeadLoss configures the default loss for an output head.
-// A LearningObjective can override this loss for an individual learning operation.
-func (b *Builder) WithHeadLoss(headID HeadID, loss Loss) *Builder {
-	if !b.isValidBuilderState() {
-		return b
-	}
-	head, ok := b.network.OutputHeads[headID]
-	if !ok || head == nil {
-		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
-		return b
-	}
-	if loss == nil {
-		b.setBuilderError(fmt.Errorf("%w: loss for output head %q is nil", ErrInvalidInput, headID))
-		return b
-	}
-	head.SetLoss(loss)
 	return b
 }
 
@@ -290,82 +203,14 @@ func (b *Builder) isValidBuilderState() bool {
 	return b != nil && b.network != nil && b.validateBuilderState() == nil
 }
 
-// BuildFromModel restores a Network from model format version 1 or 2.
+// BuildFromModel restores a Network from the current unfinished model format.
 func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 	if modelDTO == nil || modelDTO.Metadata == nil || modelDTO.Specification == nil || modelDTO.Parameters == nil {
 		return nil, fmt.Errorf("%w: model is incomplete", ErrInvalidInput)
 	}
-
-	switch modelDTO.FormatVersion {
-	case 1:
-		return buildFromModelV1(modelDTO)
-	case CurrentModelFormatVersion:
-		return buildFromModelV2(modelDTO)
-	default:
+	if modelDTO.FormatVersion != ModelFormatVersion {
 		return nil, fmt.Errorf("%w: unsupported model format version %d", ErrInvalidInput, modelDTO.FormatVersion)
 	}
-}
-
-func buildFromModelV1(modelDTO *ModelDTO) (*Network, error) {
-	spec := modelDTO.Specification
-	params := modelDTO.Parameters
-	if len(spec.BodyLayers) != len(params.BodyLayers) {
-		return nil, fmt.Errorf("%w: model body layer specification and parameter counts differ", ErrInvalidInput)
-	}
-
-	network, err := NewNetwork(modelDTO.Metadata.Signature, spec.InputShape)
-	if err != nil {
-		return nil, err
-	}
-
-	for index, layerSpec := range spec.BodyLayers {
-		layer, err := buildLayerFromDTO(layerSpec, params.BodyLayers[index])
-		if err != nil {
-			return nil, fmt.Errorf("builder: body layer %d: %w", index, err)
-		}
-		network.Body.Layers = append(network.Body.Layers, layer)
-	}
-
-	for headID, headSpec := range spec.OutputHeads {
-		if headSpec == nil {
-			return nil, fmt.Errorf("%w: output head %q has no specification", ErrInvalidInput, headID)
-		}
-		headParams, exists := params.OutputHeads[headID]
-		if !exists || headParams == nil {
-			return nil, fmt.Errorf("%w: output head %q has no parameters", ErrInvalidInput, headID)
-		}
-		if len(headSpec.HeadLayers) != len(headParams.HeadLayers) {
-			return nil, fmt.Errorf("%w: layer specification and parameter counts differ for output head %q", ErrInvalidInput, headID)
-		}
-
-		branchID := BranchID("head/" + string(headID))
-		branch := NewBranch(branchID, network.Body)
-		if err := network.AddBranch(branch); err != nil {
-			return nil, err
-		}
-		for index, layerSpec := range headSpec.HeadLayers {
-			layer, err := buildLayerFromDTO(layerSpec, headParams.HeadLayers[index])
-			if err != nil {
-				return nil, fmt.Errorf("builder: output head %q layer %d: %w", headID, index, err)
-			}
-			branch.Layers = append(branch.Layers, layer)
-		}
-
-		if err := network.AddOutputHead(headID, branch); err != nil {
-			return nil, err
-		}
-		if headSpec.SoftmaxTransformation {
-			network.OutputHeads[headID].SetTransformation(NewSoftmaxTransformation())
-		}
-	}
-
-	if err := network.Validate(); err != nil {
-		return nil, fmt.Errorf("builder: restored version 1 model: %w", err)
-	}
-	return network, nil
-}
-
-func buildFromModelV2(modelDTO *ModelDTO) (*Network, error) {
 	spec := modelDTO.Specification
 	params := modelDTO.Parameters
 	if len(spec.Branches) == 0 {
@@ -400,13 +245,15 @@ func buildFromModelV2(modelDTO *ModelDTO) (*Network, error) {
 		}
 		branchesByID[branchSpec.ID] = branch
 	}
-	bodyFound := false
+	if _, exists := branchesByID[BodyBranchID]; !exists {
+		return nil, fmt.Errorf("%w: model does not define the body branch", ErrInvalidInput)
+	}
+
 	for _, branchSpec := range spec.Branches {
 		if branchSpec.ID == BodyBranchID {
 			if branchSpec.ParentID != nil {
 				return nil, fmt.Errorf("%w: body branch must not have a parent", ErrInvalidInput)
 			}
-			bodyFound = true
 			continue
 		}
 		if branchSpec.ParentID == nil {
@@ -417,9 +264,6 @@ func buildFromModelV2(modelDTO *ModelDTO) (*Network, error) {
 			return nil, fmt.Errorf("%w: parent branch %q of branch %q does not exist", ErrInvalidInput, *branchSpec.ParentID, branchSpec.ID)
 		}
 		branchesByID[branchSpec.ID].Parent = parent
-	}
-	if !bodyFound {
-		return nil, fmt.Errorf("%w: model does not define the body branch", ErrInvalidInput)
 	}
 
 	network.Branches = make([]*Branch, 0, len(spec.Branches))
@@ -443,35 +287,37 @@ func buildFromModelV2(modelDTO *ModelDTO) (*Network, error) {
 		}
 	}
 
-	for headID, headSpec := range spec.OutputHeads {
+	for outputHeadID, headSpec := range spec.OutputHeads {
 		if headSpec == nil {
-			return nil, fmt.Errorf("%w: output head %q has no specification", ErrInvalidInput, headID)
+			return nil, fmt.Errorf("%w: output head %q has no specification", ErrInvalidInput, outputHeadID)
 		}
 		branch, exists := branchesByID[headSpec.BranchID]
 		if !exists {
-			return nil, fmt.Errorf("%w: output head %q references unknown branch %q", ErrInvalidInput, headID, headSpec.BranchID)
+			return nil, fmt.Errorf("%w: output head %q references unknown branch %q", ErrInvalidInput, outputHeadID, headSpec.BranchID)
 		}
-		if err := network.AddOutputHead(headID, branch); err != nil {
-			return nil, err
-		}
+
+		options := []OutputHeadOption{WithLossWeight(headSpec.LossWeight)}
 		if headSpec.LossTypeID != "" {
 			loss, err := NewLossByTypeID(headSpec.LossTypeID)
 			if err != nil {
 				return nil, err
 			}
-			network.OutputHeads[headID].SetLoss(loss)
+			options = append(options, WithLoss(loss))
 		}
 		if headSpec.Transformation != "" {
 			transformation, err := NewTransformationByTypeID(headSpec.Transformation)
 			if err != nil {
 				return nil, err
 			}
-			network.OutputHeads[headID].SetTransformation(transformation)
+			options = append(options, WithTransformation(transformation))
+		}
+		if err := network.AddOutputHead(outputHeadID, branch, options...); err != nil {
+			return nil, err
 		}
 	}
 
 	if err := network.Validate(); err != nil {
-		return nil, fmt.Errorf("builder: restored version 2 model: %w", err)
+		return nil, fmt.Errorf("builder: restored model: %w", err)
 	}
 	return network, nil
 }

@@ -1,6 +1,7 @@
 package neuraljgo
 
-const CurrentModelFormatVersion = 2
+// ModelFormatVersion identifies the current unfinished model representation.
+const ModelFormatVersion = 1
 
 type ModelDTO struct {
 	FormatVersion int               `json:"format_version"`
@@ -14,20 +15,13 @@ type MetadataDTO struct {
 }
 
 type SpecificationDTO struct {
-	InputShape  Shape                                  `json:"input_shape"`
-	Branches    []*BranchSpecificationDTO              `json:"branches,omitempty"`
-	OutputHeads map[HeadID]*OutputHeadSpecificationDTO `json:"output_heads,omitempty"`
-
-	// Legacy fields retained for reading format version 1 models.
-	BodyLayers []*LayerSpecificationDTO `json:"body_layers,omitempty"`
+	InputShape  Shape                                      `json:"input_shape"`
+	Branches    []*BranchSpecificationDTO                  `json:"branches"`
+	OutputHeads map[OutputHeadID]*OutputHeadSpecificationDTO `json:"output_heads"`
 }
 
 type ParametersDTO struct {
-	Branches map[BranchID][]*LayerParametersDTO `json:"branches,omitempty"`
-
-	// Legacy fields retained for reading format version 1 models.
-	BodyLayers  []*LayerParametersDTO               `json:"body_layers,omitempty"`
-	OutputHeads map[HeadID]*OutputHeadParametersDTO `json:"output_heads,omitempty"`
+	Branches map[BranchID][]*LayerParametersDTO `json:"branches"`
 }
 
 type BranchSpecificationDTO struct {
@@ -37,22 +31,11 @@ type BranchSpecificationDTO struct {
 }
 
 type OutputHeadSpecificationDTO struct {
-	BranchID   BranchID             `json:"branch_id"`
-	LossTypeID LossTypeID           `json:"loss_type_id,omitempty"`
+	BranchID       BranchID             `json:"branch_id"`
+	LossTypeID     LossTypeID           `json:"loss_type_id,omitempty"`
+	LossWeight     float64              `json:"loss_weight"`
 	Transformation TransformationTypeID `json:"transformation,omitempty"`
-
-	// Legacy fields retained for reading format version 1 models.
-	HeadLayers            []*LayerSpecificationDTO `json:"head_layers,omitempty"`
-	SoftmaxTransformation bool                      `json:"softmax_transformation,omitempty"`
 }
-
-type OutputHeadParametersDTO struct {
-	// Legacy field retained for reading format version 1 models.
-	HeadLayers []*LayerParametersDTO `json:"head_layers,omitempty"`
-}
-
-type HeadSpecificationDTO = OutputHeadSpecificationDTO
-type HeadParametersDTO = OutputHeadParametersDTO
 
 type LayerSpecificationDTO struct {
 	TypeID LayerTypeID `json:"type_id"`
@@ -60,13 +43,13 @@ type LayerSpecificationDTO struct {
 	InputShape  Shape `json:"input_shape"`
 	OutputShape Shape `json:"output_shape"`
 
-	Activation  *ActivationModelDTO  `json:"activation"`
-	Initializer *InitializerModelDTO `json:"initializer"`
+	Activation  *ActivationModelDTO  `json:"activation,omitempty"`
+	Initializer *InitializerModelDTO `json:"initializer,omitempty"`
 }
 
 type LayerParametersDTO struct {
-	Weights []float64 `json:"weights"`
-	Biases  []float64 `json:"biases"`
+	Weights []float64 `json:"weights,omitempty"`
+	Biases  []float64 `json:"biases,omitempty"`
 }
 
 type ActivationModelDTO struct {

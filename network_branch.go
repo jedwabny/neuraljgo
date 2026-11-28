@@ -100,7 +100,7 @@ func (n *Network) AddBranch(branch *Branch) error {
 
 // AddOutputHead associates an output head with branch.
 // A branch can have at most one output head.
-func (n *Network) AddOutputHead(id HeadID, branch *Branch) error {
+func (n *Network) AddOutputHead(id OutputHeadID, branch *Branch, options ...OutputHeadOption) error {
 	if n == nil {
 		return fmt.Errorf("%w: network is nil", ErrInvalidOutputHead)
 	}
@@ -123,9 +123,13 @@ func (n *Network) AddOutputHead(id HeadID, branch *Branch) error {
 	}
 
 	if n.OutputHeads == nil {
-		n.OutputHeads = make(map[HeadID]*Head)
+		n.OutputHeads = make(map[OutputHeadID]*OutputHead)
 	}
-	n.OutputHeads[id] = NewHeadForBranch(branch)
+	head, err := NewOutputHead(branch, options...)
+	if err != nil {
+		return err
+	}
+	n.OutputHeads[id] = head
 	return nil
 }
 
@@ -277,7 +281,7 @@ func (n *Network) Validate() error {
 		}
 	}
 
-	headsByBranch := make(map[*Branch]HeadID, len(n.OutputHeads))
+	headsByBranch := make(map[*Branch]OutputHeadID, len(n.OutputHeads))
 	for headID, head := range n.OutputHeads {
 		if headID == "" {
 			return fmt.Errorf("%w: head ID is empty", ErrInvalidNetwork)
@@ -292,8 +296,8 @@ func (n *Network) Validate() error {
 			return fmt.Errorf("%w: branch %q has output heads %q and %q", ErrInvalidOutputHead, head.Branch.ID, previousID, headID)
 		}
 		headsByBranch[head.Branch] = headID
-		if head.Transformation != nil && head.Transformation.TypeID() == "" {
-			return fmt.Errorf("%w: output head %q has a transformation with an empty type ID", ErrInvalidOutputHead, headID)
+		if err := head.Validate(); err != nil {
+			return fmt.Errorf("output head %q: %w", headID, err)
 		}
 	}
 
