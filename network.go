@@ -76,8 +76,21 @@ func (n *Network) clearTrainingCaches() {
 	if n == nil {
 		return
 	}
+
+	seen := make(map[*Branch]struct{}, len(n.Branches)+1)
+	if n.Body != nil {
+		n.Body.ClearTrainingCache()
+		seen[n.Body] = struct{}{}
+	}
 	for _, branch := range n.Branches {
+		if branch == nil {
+			continue
+		}
+		if _, exists := seen[branch]; exists {
+			continue
+		}
 		branch.ClearTrainingCache()
+		seen[branch] = struct{}{}
 	}
 	for _, head := range n.OutputHeads {
 		head.Reset()
