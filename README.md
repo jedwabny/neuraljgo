@@ -2,7 +2,7 @@
 
 NeuralJGo is a toy/sandbox Go module implementing a minimal neural network from scratch. It is primarily intended for experimentation, learning, and exploring neural network concepts.
 
-A network is structured as a tree of public branches. The root branch is available through `Network.Body` and is also included in `Network.Branches`. Every other branch identifies its parent. Output heads are optional; each output head refers to exactly one branch, and a branch can exist without an output head.
+A network is structured as a tree of public branches. The root branch is available through `Network.Body`. Child branches are registered directly through their parent using `Branch.AddChild`; each child also retains its `Parent` pointer. Output heads are optional; each output head refers to exactly one branch, and a branch can exist without an output head.
 
 # Install
 
@@ -69,19 +69,19 @@ if err != nil {
 }
 nn.Body.Layers = append(nn.Body.Layers, bodyLayer)
 
-features := neuraljgo.NewBranch("features", nn.Body)
+features := neuraljgo.NewBranch("features")
+if err := nn.Body.AddChild(features); err != nil {
+    return err
+}
 featureLayer, err := neuraljgo.NewDenseLayer(64, 32, neuraljgo.ReLUActivation{})
 if err != nil {
     return err
 }
 features.Layers = append(features.Layers, featureLayer)
-if err := nn.AddBranch(features); err != nil {
-    return err
-}
 
 // Branches do not require output heads.
-auxiliary := neuraljgo.NewBranch("auxiliary", nn.Body)
-if err := nn.AddBranch(auxiliary); err != nil {
+auxiliary := neuraljgo.NewBranch("auxiliary")
+if err := nn.Body.AddChild(auxiliary); err != nil {
     return err
 }
 

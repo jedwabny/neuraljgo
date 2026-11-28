@@ -8,12 +8,8 @@ type Network struct {
 	signature  string
 	inputShape Shape
 
-	// Body is the root branch. It is also included in Branches.
+	// Body is the root branch. Descendants are registered through Children.
 	Body *Branch
-
-	// Branches contains every branch in the network, including Body.
-	// Parent relationships define the topology; slice order is not significant.
-	Branches []*Branch
 
 	// OutputHeads contains optional outputs associated with branches.
 	OutputHeads map[OutputHeadID]*OutputHead
@@ -29,12 +25,11 @@ func NewNetwork(signature string, inputShape Shape) (*Network, error) {
 		return nil, fmt.Errorf("%w: network input shape: %v", ErrInvalidInput, err)
 	}
 
-	body := NewBranch(BodyBranchID, nil)
+	body := NewBranch(BodyBranchID)
 	return &Network{
 		signature:   signature,
 		inputShape:  inputShape.Clone(),
 		Body:        body,
-		Branches:    []*Branch{body},
 		OutputHeads: make(map[OutputHeadID]*OutputHead),
 	}, nil
 }
@@ -61,7 +56,7 @@ func (n *Network) Reset() {
 	if n == nil {
 		return
 	}
-	for _, branch := range n.Branches {
+	for _, branch := range n.orderedBranches() {
 		branch.Reset()
 	}
 	for _, head := range n.OutputHeads {
@@ -74,20 +69,8 @@ func (n *Network) clearTrainingCaches() {
 		return
 	}
 
-	seen := make(map[*Branch]struct{}, len(n.Branches)+1)
-	if n.Body != nil {
-		n.Body.ClearTrainingCache()
-		seen[n.Body] = struct{}{}
-	}
-	for _, branch := range n.Branches {
-		if branch == nil {
-			continue
-		}
-		if _, exists := seen[branch]; exists {
-			continue
-		}
+	for _, branch := range n.orderedBranches() {
 		branch.ClearTrainingCache()
-		seen[branch] = struct{}{}
 	}
 	for _, head := range n.OutputHeads {
 		head.Reset()
@@ -398,15 +381,15 @@ func (n *Network) ModelDTO() *ModelDTO {
 		},
 		Specification: &SpecificationDTO{
 			InputShape:  n.inputShape.Clone(),
-			Branches:    make([]*BranchSpecificationDTO, 0, len(n.Branches)),
+			Branches:    make([]*BranchSpecificationDTO, 0, len(n.orderedBranches())),
 			OutputHeads: make(map[OutputHeadID]*OutputHeadSpecificationDTO, len(n.OutputHeads)),
 		},
 		Parameters: &ParametersDTO{
-			Branches: make(map[BranchID][]*LayerParametersDTO, len(n.Branches)),
+			Branches: make(map[BranchID][]*LayerParametersDTO, len(n.orderedBranches())),
 		},
 	}
 
-	for _, branch := range n.Branches {
+	for _, branch := range n.orderedBranches() {
 		if branch == nil {
 			continue
 		}

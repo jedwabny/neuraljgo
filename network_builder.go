@@ -40,7 +40,7 @@ func (b *Builder) AddDenseLayer(size int, activation Activation) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-	if len(b.network.Branches) != 1 {
+	if len(b.network.Body.Children) != 0 {
 		b.setBuilderError(fmt.Errorf("builder: body layers must be configured before adding child branches"))
 		return b
 	}
@@ -55,7 +55,7 @@ func (b *Builder) AddFlattenLayer() *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-	if len(b.network.Branches) != 1 {
+	if len(b.network.Body.Children) != 0 {
 		b.setBuilderError(fmt.Errorf("builder: body layers must be configured before adding child branches"))
 		return b
 	}
@@ -76,7 +76,7 @@ func (b *Builder) AddBranch(branchID BranchID, parentID BranchID) *Builder {
 		b.setBuilderError(fmt.Errorf("%w: parent branch %q does not exist", ErrInvalidBranch, parentID))
 		return b
 	}
-	if err := b.network.AddBranch(NewBranch(branchID, parent)); err != nil {
+	if err := parent.AddChild(NewBranch(branchID)); err != nil {
 		b.setBuilderError(err)
 	}
 	return b
@@ -241,7 +241,7 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 		if branchSpec.ID == BodyBranchID {
 			branch = network.Body
 		} else {
-			branch = NewBranch(branchSpec.ID, nil)
+			branch = NewBranch(branchSpec.ID)
 		}
 		branchesByID[branchSpec.ID] = branch
 	}
@@ -263,13 +263,13 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 		if !exists {
 			return nil, fmt.Errorf("%w: parent branch %q of branch %q does not exist", ErrInvalidInput, *branchSpec.ParentID, branchSpec.ID)
 		}
-		branchesByID[branchSpec.ID].Parent = parent
+		if err := parent.AddChild(branchesByID[branchSpec.ID]); err != nil {
+			return nil, err
+		}
 	}
 
-	network.Branches = make([]*Branch, 0, len(spec.Branches))
-	for _, branchSpec := range spec.Branches {
+		for _, branchSpec := range spec.Branches {
 		branch := branchesByID[branchSpec.ID]
-		network.Branches = append(network.Branches, branch)
 
 		branchParams, exists := params.Branches[branchSpec.ID]
 		if !exists {

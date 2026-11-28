@@ -11,22 +11,95 @@ const BodyBranchID BranchID = "body"
 // Branch is a sequential processing path within a Network.
 // Its input is the output of Parent. The body branch is the root and has no parent.
 type Branch struct {
-	ID     BranchID
-	Parent *Branch
-	Layers []Layer
+	ID       BranchID
+	Parent   *Branch
+	Children []*Branch
+	Layers   []Layer
 }
 
-// NewBranch creates a branch with the given ID and parent.
-// The branch is not added to a Network; use Network.AddBranch to register it.
-func NewBranch(id BranchID, parent *Branch) *Branch {
-	return &Branch{
-		ID:     id,
-		Parent: parent,
-		Layers: make([]Layer, 0, 10),
+// NewBranch creates a detached branch with the given ID.
+// Register it with its parent using parent.AddChild.
+func NewBranch(id BranchID) *Branch {
+	return &Branch{ID: id, Layers: make([]Layer, 0, 10)}
+}
+
+// AddChild registers child as a direct descendant of b and sets child's Parent.
+// A branch can have only one parent. Use Network.Validate to check network-wide
+// branch ID uniqueness and layer compatibility after constructing the topology.
+func (b *Branch) AddChild(child *Branch) error {
+	if b == nil {
+		return fmt.Errorf("%w: parent branch is nil", ErrInvalidBranch)
 	}
+	if child == nil {
+		return fmt.Errorf("%w: child branch is nil", ErrInvalidBranch)
+	}
+	if child == b {
+		return fmt.Errorf("%w: a branch cannot be its own child", ErrInvalidBranch)
+	}
+	if child.ID == "" || child.ID == BodyBranchID {
+		return fmt.Errorf("%w: invalid child branch ID %q", ErrInvalidBranch, child.ID)
+	}
+	if child.Parent != nil {
+		return fmt.Errorf("%w: branch %q already has a parent", ErrInvalidBranch, child.ID)
+	}
+	for _, existing := range b.Children {
+		if existing == child {
+			return fmt.Errorf("%w: branch %q is already a child of %q", ErrInvalidBranch, child.ID, b.ID)
+		}
+	}
+	if child.containsDescendant(b) {
+		return fmt.Errorf("%w: adding branch %q below %q would create a cycle", ErrInvalidBranch, child.ID, b.ID)
+	}
+	child.Parent = b
+	b.Children = append(b.Children, child)
+	return nil
 }
 
-// Reset resets every layer in the branch.
+func (b *Branch) containsDescendant(target *Branch) bool {
+	if b == nil || target == nil {
+		return false
+	}
+	visited := make(map[*Branch]struct{})
+	queue := []*Branch{b}
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if current == nil {
+			continue
+		}
+		if current == target {
+			return true
+		}
+		if _, exists := visited[current]; exists {
+			continue
+		}
+		visited[current] = struct{}{}
+		queue = append(queue, current.Children...)
+	}
+	return false
+}
+
+// RemoveChild detaches child from b and makes it a root branch.
+// It does not recursively remove or modify the child's descendants.
+func (b *Branch) RemoveChild(child *Branch) error {
+	if b == nil || child == nil {
+		return fmt.Errorf("%w: parent and child branches must not be nil", ErrInvalidBranch)
+	}
+	for i, existing := range b.Children {
+		if existing != child {
+			continue
+		}
+		if child.Parent != b {
+			return fmt.Errorf("%w: parent-child relationship for branch %q is inconsistent", ErrInvalidBranch, child.ID)
+		}
+		b.Children = append(b.Children[:i], b.Children[i+1:]...)
+		child.Parent = nil
+		return nil
+	}
+	return fmt.Errorf("%w: branch %q is not a child of %q", ErrInvalidBranch, child.ID, b.ID)
+}
+
+// Reset resets every layer in this branch.
 func (b *Branch) Reset() {
 	if b == nil {
 		return
@@ -38,7 +111,7 @@ func (b *Branch) Reset() {
 	}
 }
 
-// ClearTrainingCache clears the cache of every layer in the branch without
+// ClearTrainingCache clears the cache of every layer in this branch without
 // changing layer parameters.
 func (b *Branch) ClearTrainingCache() {
 	if b == nil {
@@ -53,49 +126,15 @@ func (b *Branch) ClearTrainingCache() {
 
 // Branch returns the network branch with the given ID.
 func (n *Network) Branch(id BranchID) (*Branch, bool) {
-	if n == nil {
+	if n == nil || n.Body == nil {
 		return nil, false
 	}
-	for _, branch := range n.Branches {
-		if branch != nil && branch.ID == id {
+	for _, branch := range n.orderedBranches() {
+		if branch.ID == id {
 			return branch, true
 		}
 	}
 	return nil, false
-}
-
-// AddBranch adds branch to the Network.
-// Parent relationships, rather than slice order, define the network topology.
-func (n *Network) AddBranch(branch *Branch) error {
-	if n == nil {
-		return fmt.Errorf("%w: network is nil", ErrInvalidBranch)
-	}
-	if branch == nil {
-		return fmt.Errorf("%w: branch is nil", ErrInvalidBranch)
-	}
-	if branch.ID == "" || branch.ID == BodyBranchID {
-		return fmt.Errorf("%w: invalid branch ID %q", ErrInvalidBranch, branch.ID)
-	}
-	if branch.Parent == nil {
-		return fmt.Errorf("%w: non-body branch %q has no parent", ErrInvalidBranch, branch.ID)
-	}
-	if _, exists := n.Branch(branch.ID); exists {
-		return fmt.Errorf("%w: duplicate branch ID %q", ErrInvalidBranch, branch.ID)
-	}
-	for _, existing := range n.Branches {
-		if existing == branch {
-			return fmt.Errorf("%w: branch %q is already part of the network", ErrInvalidBranch, branch.ID)
-		}
-	}
-	if !n.containsBranch(branch.Parent) {
-		return fmt.Errorf("%w: parent of branch %q does not belong to the network", ErrInvalidBranch, branch.ID)
-	}
-	if branch.Layers == nil {
-		branch.Layers = make([]Layer, 0)
-	}
-
-	n.Branches = append(n.Branches, branch)
-	return nil
 }
 
 // AddOutputHead associates an output head with branch.
@@ -105,7 +144,7 @@ func (n *Network) AddOutputHead(id OutputHeadID, branch *Branch, options ...Outp
 		return fmt.Errorf("%w: network is nil", ErrInvalidOutputHead)
 	}
 	if id == "" {
-		return fmt.Errorf("%w: head ID is empty", ErrInvalidOutputHead)
+		return fmt.Errorf("%w: output head ID is empty", ErrInvalidOutputHead)
 	}
 	if branch == nil {
 		return fmt.Errorf("%w: branch is nil", ErrInvalidOutputHead)
@@ -114,14 +153,13 @@ func (n *Network) AddOutputHead(id OutputHeadID, branch *Branch, options ...Outp
 		return fmt.Errorf("%w: branch %q does not belong to the network", ErrInvalidOutputHead, branch.ID)
 	}
 	if _, exists := n.OutputHeads[id]; exists {
-		return fmt.Errorf("%w: duplicate head ID %q", ErrInvalidOutputHead, id)
+		return fmt.Errorf("%w: duplicate output head ID %q", ErrInvalidOutputHead, id)
 	}
 	for existingID, head := range n.OutputHeads {
 		if head != nil && head.Branch == branch {
 			return fmt.Errorf("%w: branch %q already has output head %q", ErrInvalidOutputHead, branch.ID, existingID)
 		}
 	}
-
 	if n.OutputHeads == nil {
 		n.OutputHeads = make(map[OutputHeadID]*OutputHead)
 	}
@@ -134,10 +172,10 @@ func (n *Network) AddOutputHead(id OutputHeadID, branch *Branch, options ...Outp
 }
 
 func (n *Network) containsBranch(branch *Branch) bool {
-	if n == nil || branch == nil {
+	if n == nil || branch == nil || n.Body == nil {
 		return false
 	}
-	for _, existing := range n.Branches {
+	for _, existing := range n.orderedBranches() {
 		if existing == branch {
 			return true
 		}
@@ -168,22 +206,26 @@ func (n *Network) branchOutputShape(branch *Branch) Shape {
 }
 
 // orderedBranches returns a deterministic parent-before-child traversal.
-// The order of Network.Branches does not determine execution order.
+// Child order is the order in which children were registered with AddChild.
 func (n *Network) orderedBranches() []*Branch {
-	children := make(map[*Branch][]*Branch, len(n.Branches))
-	for _, branch := range n.Branches {
-		if branch != nil && branch != n.Body {
-			children[branch.Parent] = append(children[branch.Parent], branch)
-		}
+	if n == nil || n.Body == nil {
+		return nil
 	}
-
-	ordered := make([]*Branch, 0, len(n.Branches))
+	ordered := make([]*Branch, 0)
+	visited := make(map[*Branch]struct{})
 	queue := []*Branch{n.Body}
 	for len(queue) > 0 {
 		branch := queue[0]
 		queue = queue[1:]
+		if branch == nil {
+			continue
+		}
+		if _, exists := visited[branch]; exists {
+			continue
+		}
+		visited[branch] = struct{}{}
 		ordered = append(ordered, branch)
-		queue = append(queue, children[branch]...)
+		queue = append(queue, branch.Children...)
 	}
 	return ordered
 }
@@ -199,65 +241,43 @@ func (n *Network) Validate() error {
 	if n.Body == nil {
 		return fmt.Errorf("%w: body branch is nil", ErrInvalidNetwork)
 	}
-	if len(n.Branches) == 0 {
-		return fmt.Errorf("%w: network has no branches", ErrInvalidNetwork)
+	if n.Body.ID != BodyBranchID {
+		return fmt.Errorf("%w: body branch must have ID %q", ErrInvalidNetwork, BodyBranchID)
+	}
+	if n.Body.Parent != nil {
+		return fmt.Errorf("%w: body branch must not have a parent", ErrInvalidNetwork)
 	}
 
-	branchIDs := make(map[BranchID]struct{}, len(n.Branches))
-	branchPointers := make(map[*Branch]struct{}, len(n.Branches))
-	bodyCount := 0
-
-	for index, branch := range n.Branches {
+	branchIDs := make(map[BranchID]*Branch)
+	visited := make(map[*Branch]struct{})
+	active := make(map[*Branch]struct{})
+	var visit func(branch *Branch, expectedParent *Branch) error
+	visit = func(branch *Branch, expectedParent *Branch) error {
 		if branch == nil {
-			return fmt.Errorf("%w: branch at index %d is nil", ErrInvalidNetwork, index)
+			return fmt.Errorf("%w: child branch is nil", ErrInvalidNetwork)
 		}
-		if _, exists := branchPointers[branch]; exists {
-			return fmt.Errorf("%w: branch %q occurs more than once", ErrInvalidNetwork, branch.ID)
+		if _, exists := active[branch]; exists {
+			return fmt.Errorf("%w: cycle detected at branch %q", ErrInvalidNetwork, branch.ID)
 		}
-		branchPointers[branch] = struct{}{}
-
+		if _, exists := visited[branch]; exists {
+			return fmt.Errorf("%w: branch %q is registered more than once", ErrInvalidNetwork, branch.ID)
+		}
+		if branch.Parent != expectedParent {
+			return fmt.Errorf("%w: parent reference of branch %q does not match its registration", ErrInvalidNetwork, branch.ID)
+		}
 		if branch.ID == "" {
-			return fmt.Errorf("%w: branch at index %d has an empty ID", ErrInvalidNetwork, index)
+			return fmt.Errorf("%w: branch has an empty ID", ErrInvalidNetwork)
 		}
-		if _, exists := branchIDs[branch.ID]; exists {
-			return fmt.Errorf("%w: duplicate branch ID %q", ErrInvalidNetwork, branch.ID)
+		if previous, exists := branchIDs[branch.ID]; exists {
+			return fmt.Errorf("%w: duplicate branch ID %q (branches %p and %p)", ErrInvalidNetwork, branch.ID, previous, branch)
 		}
-		branchIDs[branch.ID] = struct{}{}
-
-		if branch == n.Body {
-			bodyCount++
-			if branch.ID != BodyBranchID {
-				return fmt.Errorf("%w: body branch must have ID %q", ErrInvalidNetwork, BodyBranchID)
-			}
-			if branch.Parent != nil {
-				return fmt.Errorf("%w: body branch must not have a parent", ErrInvalidNetwork)
-			}
-		} else {
-			if branch.ID == BodyBranchID {
-				return fmt.Errorf("%w: only the body can use branch ID %q", ErrInvalidNetwork, BodyBranchID)
-			}
-			if branch.Parent == nil {
-				return fmt.Errorf("%w: non-body branch %q has no parent", ErrInvalidNetwork, branch.ID)
-			}
+		if branch != n.Body && branch.ID == BodyBranchID {
+			return fmt.Errorf("%w: only the body can use branch ID %q", ErrInvalidNetwork, BodyBranchID)
 		}
-	}
-	if bodyCount != 1 {
-		return fmt.Errorf("%w: body must occur exactly once in branches", ErrInvalidNetwork)
-	}
 
-	for _, branch := range n.Branches {
-		if branch != n.Body && !n.containsBranch(branch.Parent) {
-			return fmt.Errorf("%w: parent of branch %q does not belong to the network", ErrInvalidNetwork, branch.ID)
-		}
-	}
+		branchIDs[branch.ID] = branch
+		active[branch] = struct{}{}
 
-	ordered := n.orderedBranches()
-	if len(ordered) != len(n.Branches) {
-		return fmt.Errorf("%w: one or more branches are not reachable from the body (possible parent cycle)", ErrInvalidNetwork)
-	}
-
-	// Validate layer input shapes in parent-before-child order.
-	for _, branch := range ordered {
 		expectedInputShape := n.inputShape.Clone()
 		if branch.Parent != nil {
 			expectedInputShape = n.branchOutputShape(branch.Parent)
@@ -266,12 +286,9 @@ func (n *Network) Validate() error {
 			if layer == nil {
 				return fmt.Errorf("%w: branch %q has nil layer at index %d", ErrInvalidBranch, branch.ID, layerIndex)
 			}
-			layerInputShape := layer.InputShape()
-			if !layerInputShape.Equal(expectedInputShape) {
-				return fmt.Errorf(
-					"%w: branch %q layer %d input shape mismatch: expected %v, got %v",
-					ErrInvalidBranch, branch.ID, layerIndex, expectedInputShape, layerInputShape,
-				)
+			if !layer.InputShape().Equal(expectedInputShape) {
+				return fmt.Errorf("%w: branch %q layer %d input shape mismatch: expected %v, got %v",
+					ErrInvalidBranch, branch.ID, layerIndex, expectedInputShape, layer.InputShape())
 			}
 			outputShape := layer.OutputShape()
 			if err := outputShape.validateWithMaxTensorRank(); err != nil {
@@ -279,27 +296,44 @@ func (n *Network) Validate() error {
 			}
 			expectedInputShape = outputShape
 		}
+
+		childSet := make(map[*Branch]struct{}, len(branch.Children))
+		for _, child := range branch.Children {
+			if child == nil {
+				return fmt.Errorf("%w: branch %q contains a nil child", ErrInvalidNetwork, branch.ID)
+			}
+			if _, duplicate := childSet[child]; duplicate {
+				return fmt.Errorf("%w: branch %q contains child %q more than once", ErrInvalidNetwork, branch.ID, child.ID)
+			}
+			childSet[child] = struct{}{}
+			if err := visit(child, branch); err != nil {
+				return err
+			}
+		}
+
+		delete(active, branch)
+		visited[branch] = struct{}{}
+		return nil
+	}
+	if err := visit(n.Body, nil); err != nil {
+		return err
 	}
 
 	headsByBranch := make(map[*Branch]OutputHeadID, len(n.OutputHeads))
 	for headID, head := range n.OutputHeads {
 		if headID == "" {
-			return fmt.Errorf("%w: head ID is empty", ErrInvalidNetwork)
+			return fmt.Errorf("%w: output head ID is empty", ErrInvalidNetwork)
 		}
-		if head == nil {
-			return fmt.Errorf("%w: output head %q is nil", ErrInvalidNetwork, headID)
+		if err := head.Validate(); err != nil {
+			return fmt.Errorf("output head %q: %w", headID, err)
 		}
-		if !n.containsBranch(head.Branch) {
+		if _, exists := visited[head.Branch]; !exists {
 			return fmt.Errorf("%w: output head %q references a branch outside the network", ErrInvalidOutputHead, headID)
 		}
 		if previousID, exists := headsByBranch[head.Branch]; exists {
 			return fmt.Errorf("%w: branch %q has output heads %q and %q", ErrInvalidOutputHead, head.Branch.ID, previousID, headID)
 		}
 		headsByBranch[head.Branch] = headID
-		if err := head.Validate(); err != nil {
-			return fmt.Errorf("output head %q: %w", headID, err)
-		}
 	}
-
 	return nil
 }
