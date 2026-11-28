@@ -2,283 +2,424 @@ package neuraljgo
 
 import (
 	"fmt"
-	"slices"
 )
 
 type Network struct {
-	signature   string
-	inputShape  Shape
-	BodyLayers  []Layer
+	signature  string
+	inputShape Shape
+
+	// Body is the root branch. It is also included in Branches.
+	Body *Branch
+
+	// Branches contains every branch in the network, including Body.
+	// Parent relationships define the topology; slice order is not significant.
+	Branches []*Branch
+
+	// OutputHeads contains optional outputs associated with branches.
 	OutputHeads map[HeadID]*Head
 }
 
-// NewNetwork creates a Network with given signature and input shape.
+// NewNetwork creates a headless Network with an empty body branch.
 //
-// The body layers and heads map are initially empty.
+// Additional branches and output heads are optional and can be added directly
+// to the returned Network or constructed with Builder.
 func NewNetwork(signature string, inputShape Shape) (*Network, error) {
 	if inputShape == nil {
-		return nil, fmt.Errorf("network new: input shape is nil")
+		return nil, fmt.Errorf("%w: network input shape is nil", ErrInvalidInput)
 	}
-
 	if err := inputShape.validateWithMaxTensorRank(); err != nil {
-		return nil, fmt.Errorf("network new: input shape: %w", err)
+		return nil, fmt.Errorf("%w: network input shape: %v", ErrInvalidInput, err)
 	}
 
-	network := Network{
+	body := NewBranch(BodyBranchID, nil)
+	network := &Network{
 		signature:   signature,
 		inputShape:  inputShape.Clone(),
-		BodyLayers:  make([]Layer, 0, 10),      // arbitrary initial capacity
-		OutputHeads: make(map[HeadID]*Head, 5), // arbitrary initial capacity
+		Body:        body,
+		Branches:    []*Branch{body},
+		OutputHeads: make(map[HeadID]*Head),
 	}
-
-	return &network, nil
+	return network, nil
 }
 
+// Signature returns the network signature.
 func (n *Network) Signature() string {
+	if n == nil {
+		return ""
+	}
 	return n.signature
 }
 
+// InputShape returns a copy of the network input shape.
 func (n *Network) InputShape() Shape {
+	if n == nil {
+		return nil
+	}
 	return n.inputShape.Clone()
 }
 
+// Reset resets all branch layers and output-head transformations.
+// Layer.Reset may also reinitialize trainable parameters.
 func (n *Network) Reset() {
-	for _, layer := range n.BodyLayers {
-		layer.Reset()
+	if n == nil {
+		return
+	}
+	for _, branch := range n.Branches {
+		branch.Reset()
 	}
 	for _, head := range n.OutputHeads {
 		head.Reset()
 	}
 }
 
-// Predict evaluates the network for the given input
-// and returns the prediction for all network heads.
-func (n *Network) Predict(input *Tensor) (map[HeadID]*Tensor, error) {
-	return n.forward(input, false)
+func (n *Network) clearTrainingCaches() {
+	if n == nil {
+		return
+	}
+	for _, branch := range n.Branches {
+		branch.ClearTrainingCache()
+	}
+	for _, head := range n.OutputHeads {
+		head.Reset()
+	}
 }
 
-// forward computes predictions for all network heads.
-//
-// If storeTrainingCache is true, the data required by Backward is stored.
-func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[HeadID]*Tensor, error) {
-	var err error
-	if input == nil {
-		return nil, fmt.Errorf("network forward: input tensor is nil")
+// Predict evaluates the network and returns predictions for all configured output heads.
+func (n *Network) Predict(input *Tensor) (map[HeadID]*Tensor, error) {
+	predictions, _, err := n.forward(input, false)
+	return predictions, err
+}
+
+// forward evaluates branches in parent-before-child order.
+// The second result contains each branch's raw output, before any output-head transformation.
+func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[HeadID]*Tensor, map[*Branch]*Tensor, error) {
+	if n == nil {
+		return nil, nil, fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
 	}
 
+	n.clearTrainingCaches()
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			n.clearTrainingCaches()
+		}
+	}()
+
+	if input == nil {
+		return nil, nil, fmt.Errorf("%w: network input tensor is nil", ErrInvalidInput)
+	}
 	if !input.Shape().Equal(n.inputShape) {
-		return nil, fmt.Errorf(
-			"network forward: input shape mismatch: expected %v, got %v", n.inputShape, input.Shape(),
+		return nil, nil, fmt.Errorf(
+			"%w: network input shape mismatch: expected %v, got %v",
+			ErrInvalidInput, n.inputShape, input.Shape(),
 		)
 	}
-
-	x := input.Clone()
-	for _, layer := range n.BodyLayers {
-		x, err = layer.Forward(x, storeTrainingCache)
-		if err != nil {
-			return nil, err
-		}
+	if err := n.Validate(); err != nil {
+		return nil, nil, err
 	}
 
+	ordered := n.orderedBranches()
+	headByBranch := make(map[*Branch]struct {
+		id   HeadID
+		head *Head
+	}, len(n.OutputHeads))
+	for headID, head := range n.OutputHeads {
+		headByBranch[head.Branch] = struct {
+			id   HeadID
+			head *Head
+		}{id: headID, head: head}
+	}
+
+	branchOutputs := make(map[*Branch]*Tensor, len(ordered))
 	predictions := make(map[HeadID]*Tensor, len(n.OutputHeads))
 
-	for headID, head := range n.OutputHeads {
-		headPred, err := head.Forward(x, storeTrainingCache)
-		if err != nil {
-			return nil, err
+	for _, branch := range ordered {
+		var branchInput *Tensor
+		if branch.Parent == nil {
+			branchInput = input.Clone()
+		} else {
+			parentOutput, ok := branchOutputs[branch.Parent]
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: output of parent branch %q is unavailable", ErrInvalidNetwork, branch.Parent.ID)
+			}
+			branchInput = parentOutput.Clone()
 		}
-		predictions[headID] = headPred
+
+		output := branchInput
+		for layerIndex, layer := range branch.Layers {
+			var err error
+			output, err = layer.Forward(output, storeTrainingCache)
+			if err != nil {
+				return nil, nil, fmt.Errorf("network forward: branch %q layer %d: %w", branch.ID, layerIndex, err)
+			}
+			if output == nil {
+				return nil, nil, fmt.Errorf("%w: branch %q layer %d returned a nil output", ErrInvalidNetwork, branch.ID, layerIndex)
+			}
+		}
+
+		branchOutputs[branch] = output
+
+		if outputHead, exists := headByBranch[branch]; exists {
+			prediction, err := outputHead.head.Forward(output, storeTrainingCache)
+			if err != nil {
+				return nil, nil, fmt.Errorf("network forward: output head %q: %w", outputHead.id, err)
+			}
+			predictions[outputHead.id] = prediction
+		}
 	}
 
-	return predictions, nil
+	succeeded = true
+	return predictions, branchOutputs, nil
 }
 
-// Learn evaluates the network, computes the configured head objectives,
-// back-propagates their combined gradients, and updates the network weights.
+// Learn evaluates the network, computes selected output-head objectives,
+// back-propagates their combined gradients through the branch tree, and updates parameters.
 //
-// Only heads present in learningObjectives participate in learning.
-// Learn may validate that each objective's Loss is compatible with the
-// corresponding head output configuration.
+// Only heads present in objectives participate in learning. A head-specific default
+// loss is used when the corresponding objective does not supply a Loss.
 func (n *Network) Learn(input *Tensor, objectives LearningObjectives, optimizer Optimizer) (*LearningResult, error) {
+	if n == nil {
+		return nil, fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
+	}
+
+	n.clearTrainingCaches()
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			n.clearTrainingCaches()
+		}
+	}()
+
 	if input == nil {
-		return nil, fmt.Errorf("network learn: input tensor is nil")
+		return nil, fmt.Errorf("%w: network input tensor is nil", ErrInvalidInput)
+	}
+	if err := n.Validate(); err != nil {
+		return nil, err
+	}
+	if len(objectives) > 0 && optimizer == nil {
+		return nil, fmt.Errorf("%w: optimizer is nil", ErrInvalidInput)
 	}
 
-	// Validate learning objectives to prevent partial updates.
-	for headID, headObjective := range objectives {
-		head, ok := n.OutputHeads[headID]
-		if !ok {
-			return nil, fmt.Errorf("network learn: no such head in the network: %s", headID)
+	// Validate all learning objectives before running forward propagation.
+	losses := make(map[HeadID]Loss, len(objectives))
+	for headID, objective := range objectives {
+		head, exists := n.OutputHeads[headID]
+		if !exists || head == nil {
+			return nil, fmt.Errorf("%w: no output head with ID %q", ErrInvalidOutputHead, headID)
+		}
+		if objective.Target == nil {
+			return nil, fmt.Errorf("%w: target for output head %q is nil", ErrInvalidInput, headID)
 		}
 
-		if headObjective.Target == nil {
-			return nil, fmt.Errorf("network learn: learning objective for head %s has nil target", headID)
+		loss := objective.Loss
+		if loss == nil {
+			loss = head.Loss()
 		}
-		if headObjective.Loss == nil {
-			return nil, fmt.Errorf("network learn: learning objective for head %s has nil loss", headID)
+		if loss == nil {
+			return nil, fmt.Errorf("%w: no loss configured for output head %q", ErrInvalidOutputHead, headID)
 		}
+		losses[headID] = loss
 
-		if _, ok := headObjective.Loss.(SoftmaxCrossEntropyLoss); ok {
-			if _, ok := head.HeadLayers[len(head.HeadLayers)-1].(*SoftmaxLayer); ok {
+		_, usesSoftmaxCrossEntropy := loss.(SoftmaxCrossEntropyLoss)
+		if head.SoftmaxTransformation() && !usesSoftmaxCrossEntropy {
+			return nil, fmt.Errorf(
+				"network learn: output head %q uses softmax transformation; SoftmaxCrossEntropyLoss is required",
+				headID,
+			)
+		}
+		if usesSoftmaxCrossEntropy && head.Transformation != nil && !head.SoftmaxTransformation() {
+			return nil, fmt.Errorf(
+				"network learn: SoftmaxCrossEntropyLoss requires raw logits or a softmax output transformation",
+			)
+		}
+		if usesSoftmaxCrossEntropy && len(head.Branch.Layers) > 0 {
+			if _, isSoftmaxLayer := head.Branch.Layers[len(head.Branch.Layers)-1].(*SoftmaxLayer); isSoftmaxLayer {
 				return nil, fmt.Errorf(
-					"network learn: using SoftmaxCrossEntropyLoss is invalid for Softmax configured as a layer; use CrossEntropyLoss or another compatible loss",
+					"network learn: SoftmaxCrossEntropyLoss is invalid when Softmax is the final ordinary branch layer; use CrossEntropyLoss",
 				)
 			}
 		}
-
-		if head.SoftmaxTransformation() {
-			if _, ok := headObjective.Loss.(SoftmaxCrossEntropyLoss); !ok {
-				return nil, fmt.Errorf(
-					"network learn: head '%s' uses Softmax transformation; SoftmaxCrossEntropyLoss is required", headID,
-				)
-			}
-		}
 	}
 
-	// Populate cache for body and heads layers.
-	predictions, err := n.forward(input, true)
+	predictions, branchOutputs, err := n.forward(input, true)
 	if err != nil {
 		return nil, err
 	}
 
-	// Validate forward results to prevent partial updates.
-	for headID := range objectives {
-		head, _ := n.OutputHeads[headID]
-		_, ok := predictions[headID]
-		if !ok {
-			return nil, fmt.Errorf("network learn: prediction for learning objective head %s is missing", headID)
+	headLosses := make(map[HeadID]float64, len(objectives))
+	totalLoss := 0.0
+	branchGradients := make(map[*Branch]*Tensor, len(objectives))
+
+	// Each selected output head contributes a gradient at its branch output.
+	for headID, objective := range objectives {
+		head := n.OutputHeads[headID]
+		loss := losses[headID]
+
+		lossInput := predictions[headID]
+		_, usesSoftmaxCrossEntropy := loss.(SoftmaxCrossEntropyLoss)
+		if usesSoftmaxCrossEntropy {
+			lossInput = branchOutputs[head.Branch]
 		}
-		if head.softmaxTransformation != nil {
-			headTrainingCache := head.softmaxTransformation.TrainingCache()
-			if headTrainingCache == nil || headTrainingCache.Input == nil || headTrainingCache.Output == nil {
-				return nil, fmt.Errorf("network learn: head '%s' uses Softmax transformation but training cache is empty", headID)
+
+		lossValue, err := loss.Forward(lossInput, objective.Target)
+		if err != nil {
+			return nil, fmt.Errorf("network learn: loss for output head %q: %w", headID, err)
+		}
+		headLosses[headID] = lossValue
+		totalLoss += objective.Weight * lossValue
+
+		lossGradient, err := loss.Gradient(lossInput, objective.Target)
+		if err != nil {
+			return nil, fmt.Errorf("network learn: gradient for output head %q: %w", headID, err)
+		}
+		if objective.Weight != 1 {
+			lossGradient = lossGradient.MulScalar(objective.Weight)
+		}
+
+		var branchGradient *Tensor
+		if usesSoftmaxCrossEntropy && head.SoftmaxTransformation() {
+			// This loss already returns the gradient with respect to raw logits.
+			branchGradient = lossGradient
+		} else {
+			branchGradient, err = head.Backward(lossGradient)
+			if err != nil {
+				return nil, fmt.Errorf("network learn: output head %q backward: %w", headID, err)
 			}
+		}
+
+		if err := accumulateGradient(branchGradients, head.Branch, branchGradient); err != nil {
+			return nil, fmt.Errorf("network learn: output head %q gradient: %w", headID, err)
 		}
 	}
 
-	// Calculate losses and gradients for the selected learning objectives.
-	headsLoss := make(map[HeadID]float64, len(objectives))
-	totalLoss := 0.0
-
-	// One gradient is produced at the input of each head. These gradients
-	// are accumulated because all heads branch from the same body output.
-	var bodyGrad *Tensor = nil
-
-	for headID, headObjective := range objectives {
-		head, _ := n.OutputHeads[headID]
-		headPrediction, _ := predictions[headID]
-
-		var lossInput *Tensor
-		switch {
-		case head.softmaxTransformation != nil:
-			lossInput = head.softmaxTransformation.TrainingCache().Input
-		default:
-			lossInput = headPrediction
-		}
-
-		headLoss, err := headObjective.Loss.Forward(lossInput, headObjective.Target)
-		if err != nil {
-			return nil, fmt.Errorf("network learn: loss calculation failed for head %s: %w", headID, err)
-		}
-		headsLoss[headID] = headLoss
-		totalLoss += headObjective.Weight * headLoss
-
-		lossGrad, err := headObjective.Loss.Gradient(lossInput, headObjective.Target)
-		if err != nil {
-			return nil, fmt.Errorf("network learn: loss gradient calculation failed for head %s: %w", headID, err)
-		}
-
-		// Apply the objective weight to the gradient so that the parameter
-		// update corresponds to the weighted total loss.
-		if headObjective.Weight != 1.0 {
-			lossGrad = lossGrad.MulScalar(headObjective.Weight)
-		}
-
-		headGrad, err := head.Backward(lossGrad)
-		if err != nil {
-			return nil, fmt.Errorf("network learn: head %s backward failed: %w", headID, err)
-		}
-
-		if bodyGrad == nil {
-			bodyGrad = headGrad.Clone()
+	// Reverse traversal accumulates gradients from child branches into their parents.
+	ordered := n.orderedBranches()
+	for branchIndex := len(ordered) - 1; branchIndex >= 0; branchIndex-- {
+		branch := ordered[branchIndex]
+		gradient, hasGradient := branchGradients[branch]
+		if !hasGradient {
 			continue
 		}
 
-		bodyGrad, err = bodyGrad.Add(headGrad)
-		if err != nil {
-			return nil, fmt.Errorf("network learn: failed to accumulate gradient from head %s: %w", headID, err)
-		}
-
-	}
-
-	// Back-propagate the combined gradient through the body.
-	if bodyGrad != nil {
-		for i := range slices.Backward(n.BodyLayers) {
-			bodyGrad, err = n.BodyLayers[i].Backward(bodyGrad)
+		for layerIndex := len(branch.Layers) - 1; layerIndex >= 0; layerIndex-- {
+			gradient, err = branch.Layers[layerIndex].Backward(gradient)
 			if err != nil {
-				return nil, fmt.Errorf("network learn: body layer %d backward failed: %w", i, err)
+				return nil, fmt.Errorf(
+					"network learn: branch %q layer %d backward: %w",
+					branch.ID, layerIndex, err,
+				)
+			}
+		}
+
+		if branch.Parent != nil {
+			if err := accumulateGradient(branchGradients, branch.Parent, gradient); err != nil {
+				return nil, fmt.Errorf("network learn: accumulating gradient for parent branch %q: %w", branch.Parent.ID, err)
 			}
 		}
 	}
 
-	// Apply gradients
-	for i := range n.BodyLayers {
-		if err := n.BodyLayers[i].ApplyGradients(optimizer); err != nil {
-			return nil, fmt.Errorf("network learn: applying body layers gradients failed: %w", err)
+	// Apply gradients only to branches that participate in the selected objectives.
+	for _, branch := range ordered {
+		if _, hasGradient := branchGradients[branch]; !hasGradient {
+			continue
 		}
-	}
-
-	for headID, head := range n.OutputHeads {
-		for i := range head.HeadLayers {
-			if err := head.HeadLayers[i].ApplyGradients(optimizer); err != nil {
-				return nil, fmt.Errorf("network learn: applying body layers gradients failed for head %s: %w", headID, err)
+		for layerIndex, layer := range branch.Layers {
+			if err := layer.ApplyGradients(optimizer); err != nil {
+				return nil, fmt.Errorf(
+					"network learn: applying gradients for branch %q layer %d: %w",
+					branch.ID, layerIndex, err,
+				)
 			}
 		}
 	}
 
+	succeeded = true
 	return &LearningResult{
 		Predictions: predictions,
-		HeadsLoss:   headsLoss,
+		HeadsLoss:   headLosses,
 		TotalLoss:   totalLoss,
 	}, nil
 }
 
+func accumulateGradient(gradients map[*Branch]*Tensor, branch *Branch, gradient *Tensor) error {
+	if branch == nil {
+		return fmt.Errorf("%w: cannot accumulate gradient for a nil branch", ErrInvalidBranch)
+	}
+	if gradient == nil {
+		return fmt.Errorf("%w: gradient is nil", ErrInvalidInput)
+	}
+
+	current, exists := gradients[branch]
+	if !exists {
+		gradients[branch] = gradient.Clone()
+		return nil
+	}
+
+	combined, err := current.Add(gradient)
+	if err != nil {
+		return err
+	}
+	gradients[branch] = combined
+	return nil
+}
+
+// ModelDTO returns the current network architecture and parameters in model format version 2.
 func (n *Network) ModelDTO() *ModelDTO {
+	if n == nil {
+		return nil
+	}
+
 	model := &ModelDTO{
-		FormatVersion: 1,
+		FormatVersion: CurrentModelFormatVersion,
 		Metadata: &MetadataDTO{
 			Signature: n.signature,
 		},
 		Specification: &SpecificationDTO{
-			InputShape:  n.inputShape,
-			BodyLayers:  make([]*LayerSpecificationDTO, 0, len(n.BodyLayers)),
-			OutputHeads: make(map[HeadID]*HeadSpecificationDTO, len(n.OutputHeads)),
+			InputShape:  n.inputShape.Clone(),
+			Branches:    make([]*BranchSpecificationDTO, 0, len(n.Branches)),
+			OutputHeads: make(map[HeadID]*OutputHeadSpecificationDTO, len(n.OutputHeads)),
 		},
 		Parameters: &ParametersDTO{
-			BodyLayers:  make([]*LayerParametersDTO, 0, len(n.BodyLayers)),
-			OutputHeads: make(map[HeadID]*HeadParametersDTO, len(n.OutputHeads)),
+			Branches: make(map[BranchID][]*LayerParametersDTO, len(n.Branches)),
 		},
 	}
 
-	for _, l := range n.BodyLayers {
-		model.Specification.BodyLayers = append(model.Specification.BodyLayers, l.Specification())
-		model.Parameters.BodyLayers = append(model.Parameters.BodyLayers, l.Parameters())
-	}
-	for hID, h := range n.OutputHeads {
-		headSpecificationDTO := &HeadSpecificationDTO{
-			HeadLayers:            make([]*LayerSpecificationDTO, 0, len(h.HeadLayers)),
-			SoftmaxTransformation: h.SoftmaxTransformation(),
+	for _, branch := range n.Branches {
+		if branch == nil {
+			continue
 		}
-		headParametersDTO := &HeadParametersDTO{
-			HeadLayers: make([]*LayerParametersDTO, 0, len(h.HeadLayers)),
+		branchSpec := &BranchSpecificationDTO{
+			ID:     branch.ID,
+			Layers: make([]*LayerSpecificationDTO, 0, len(branch.Layers)),
 		}
-		for _, hl := range h.HeadLayers {
-			headSpecificationDTO.HeadLayers = append(headSpecificationDTO.HeadLayers, hl.Specification())
-			headParametersDTO.HeadLayers = append(headParametersDTO.HeadLayers, hl.Parameters())
+		if branch.Parent != nil {
+			parentID := branch.Parent.ID
+			branchSpec.ParentID = &parentID
 		}
 
-		model.Specification.OutputHeads[hID] = headSpecificationDTO
-		model.Parameters.OutputHeads[hID] = headParametersDTO
+		layerParameters := make([]*LayerParametersDTO, 0, len(branch.Layers))
+		for _, layer := range branch.Layers {
+			branchSpec.Layers = append(branchSpec.Layers, layer.Specification())
+			layerParameters = append(layerParameters, layer.Parameters())
+		}
+		model.Specification.Branches = append(model.Specification.Branches, branchSpec)
+		model.Parameters.Branches[branch.ID] = layerParameters
+	}
+
+	for headID, head := range n.OutputHeads {
+		if head == nil || head.Branch == nil {
+			continue
+		}
+		headSpec := &OutputHeadSpecificationDTO{
+			BranchID: head.Branch.ID,
+		}
+		if head.Transformation != nil {
+			headSpec.Transformation = head.Transformation.TypeID()
+		}
+		if loss, ok := head.loss.(LossWithTypeID); ok {
+			headSpec.LossTypeID = loss.TypeID()
+		}
+		model.Specification.OutputHeads[headID] = headSpec
 	}
 
 	return model

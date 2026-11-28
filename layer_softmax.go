@@ -4,7 +4,7 @@ import "fmt"
 
 // SoftmaxLayer implements the Softmax activation as an ordinary neural network layer.
 //
-// It may be placed anywhere in a layer stack, but the output layer is the most usual.
+// It may be placed anywhere in a branch layer stack, but the output layer is the most usual.
 // It participates in both forward and backward propagation and has no special relationship with Loss.
 //
 // Softmax preserves the number of elements. Its input and output sizes are therefore equal.
@@ -28,10 +28,10 @@ func NewSoftmaxLayer(inputSize int) (*SoftmaxLayer, error) {
 }
 
 func (l *SoftmaxLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
-	l.trainingCache = nil
+	l.ClearTrainingCache()
 
 	if input == nil {
-		return nil, fmt.Errorf("softmax layer forward: input tensor is nil")
+		return nil, fmt.Errorf("%w: softmax layer input tensor is nil", ErrInvalidInput)
 	}
 
 	if !input.Shape().Equal(l.InputShape()) {
@@ -69,7 +69,7 @@ func (l *SoftmaxLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 	}
 
 	if outputGrad == nil {
-		return nil, fmt.Errorf("softmax layer backward: output gradient tensor is nil")
+		return nil, fmt.Errorf("%w: softmax layer output gradient tensor is nil", ErrInvalidInput)
 	}
 
 	if !outputGrad.Shape().Equal(l.OutputShape()) {
@@ -113,10 +113,13 @@ func (l *SoftmaxLayer) ApplyGradients(_ Optimizer) error {
 	return nil
 }
 
-// TrainingCache returns the training cache stored with the last Forward execution
-// where Input is used for storing logits.
+// TrainingCache returns the cache stored by the last cached Forward execution.
 func (l *SoftmaxLayer) TrainingCache() *TrainingCache {
 	return l.trainingCache
+}
+
+func (l *SoftmaxLayer) ClearTrainingCache() {
+	l.trainingCache = nil
 }
 
 func (l *SoftmaxLayer) Specification() *LayerSpecificationDTO {
@@ -146,8 +149,7 @@ func (l *SoftmaxLayer) OutputShape() Shape {
 }
 
 func (l *SoftmaxLayer) Reset() error {
-	l.trainingCache = nil
-
+	l.ClearTrainingCache()
 	return nil
 }
 

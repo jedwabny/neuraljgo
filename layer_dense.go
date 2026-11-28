@@ -67,10 +67,10 @@ func NewDenseLayer(inputSize int, outputSize int, activation Activation) (*Dense
 }
 
 func (l *DenseLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
-	l.trainingCache = nil
+	l.ClearTrainingCache()
 
 	if input == nil {
-		return nil, fmt.Errorf("dense layer forward: input tensor is nil")
+		return nil, fmt.Errorf("%w: dense layer input tensor is nil", ErrInvalidInput)
 	}
 
 	if !input.Shape().Equal(l.InputShape()) {
@@ -134,7 +134,7 @@ func (l *DenseLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 	}
 
 	if outputGrad == nil {
-		return nil, fmt.Errorf("dense layer backward: output gradient tensor is nil")
+		return nil, fmt.Errorf("%w: dense layer output gradient tensor is nil", ErrInvalidInput)
 	}
 
 	if !outputGrad.Shape().Equal(l.OutputShape()) {
@@ -166,7 +166,7 @@ func (l *DenseLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 		return nil, err
 	}
 
-	// Compute gradients
+	// Compute gradients.
 	w := l.weights.data
 
 	l.weightGradient.SetZeros()
@@ -192,7 +192,7 @@ func (l *DenseLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 
 func (l *DenseLayer) ApplyGradients(optimizer Optimizer) error {
 	if optimizer == nil {
-		return fmt.Errorf("dense layer apply gradients: optimizer is nil")
+		return fmt.Errorf("%w: dense layer optimizer is nil", ErrInvalidInput)
 	}
 
 	if l.weightGradient == nil {
@@ -221,6 +221,10 @@ func (l *DenseLayer) TrainingCache() *TrainingCache {
 	return l.trainingCache
 }
 
+func (l *DenseLayer) ClearTrainingCache() {
+	l.trainingCache = nil
+}
+
 func (l *DenseLayer) Specification() *LayerSpecificationDTO {
 	return &LayerSpecificationDTO{
 		TypeID:      DenseLayerTypeID,
@@ -239,6 +243,9 @@ func (l *DenseLayer) Parameters() *LayerParametersDTO {
 }
 
 func (l *DenseLayer) RestoreParameters(params *LayerParametersDTO) error {
+	if params == nil {
+		return fmt.Errorf("%w: dense layer parameters are nil", ErrInvalidInput)
+	}
 	if len(params.Weights) != l.outputSize*l.inputSize {
 		return fmt.Errorf("model contains layer weights size not matching specification: %d != %d",
 			len(params.Weights), l.outputSize*l.inputSize)
@@ -263,12 +270,10 @@ func (l *DenseLayer) OutputShape() Shape {
 }
 
 func (l *DenseLayer) Reset() error {
-	l.trainingCache = nil
-
+	l.ClearTrainingCache()
 	if err := l.initializer.Initialize(l.weights, l.biases); err != nil {
 		return err
 	}
-
 	return nil
 }
 

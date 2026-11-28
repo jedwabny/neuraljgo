@@ -9,7 +9,7 @@ type FlattenLayer struct {
 }
 
 func NewFlattenLayer(inputShape Shape) (*FlattenLayer, error) {
-	// Flattening ranks below 2 makes no sense
+	// Flattening ranks below 2 makes no sense.
 	if err := inputShape.validate(2, MaxTensorRank); err != nil {
 		return nil, fmt.Errorf("flatten layer: %w", err)
 	}
@@ -23,7 +23,7 @@ func NewFlattenLayer(inputShape Shape) (*FlattenLayer, error) {
 // The storeTrainingCache parameter is ignored because FlattenLayer does not require a training cache.
 func (l *FlattenLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
 	if input == nil {
-		return nil, fmt.Errorf("flatten layer forward: input tensor is nil")
+		return nil, fmt.Errorf("%w: flatten layer input tensor is nil", ErrInvalidInput)
 	}
 
 	if !input.Shape().Equal(l.inputShape) {
@@ -45,7 +45,7 @@ func (l *FlattenLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor,
 
 func (l *FlattenLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 	if outputGrad == nil {
-		return nil, fmt.Errorf("flatten layer backward: output gradient tensor is nil")
+		return nil, fmt.Errorf("%w: flatten layer output gradient tensor is nil", ErrInvalidInput)
 	}
 
 	if !outputGrad.Shape().Equal(l.OutputShape()) {
@@ -78,6 +78,8 @@ func (l *FlattenLayer) TrainingCache() *TrainingCache {
 	return nil
 }
 
+func (l *FlattenLayer) ClearTrainingCache() {}
+
 func (l *FlattenLayer) Specification() *LayerSpecificationDTO {
 	return &LayerSpecificationDTO{
 		TypeID:      FlattenLayerTypeID,
@@ -105,6 +107,7 @@ func (l *FlattenLayer) OutputShape() Shape {
 }
 
 func (l *FlattenLayer) Reset() error {
+	l.ClearTrainingCache()
 	return nil
 }
 

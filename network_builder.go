@@ -9,354 +9,277 @@ type Builder struct {
 	builderErr error
 }
 
-// NewBuilder creates a Network builder with the given signature and input shape of the Network.
+// NewBuilder creates a Network builder with the given signature and input shape.
 //
-// An input shape represents the shape of a single input sample, excluding any batch dimension.
-//
-// The builder uses the total number of elements represented by the input shape
-// to configure an input size of a first layer. If a layer, such as a dense layer,
-// requires a vector as input and the input of network is multidimensional
-// a flatten layer must be added before it.
+// An input shape represents one input sample and excludes any batch dimension.
+// A new builder starts with an empty body branch. Output heads are optional.
 func NewBuilder(signature string, inputShape Shape) *Builder {
 	builder := &Builder{}
-
 	network, err := NewNetwork(signature, inputShape)
 	if err != nil {
 		builder.setBuilderError(err)
-	} else {
-		builder.network = network
+		return builder
 	}
-
+	builder.network = network
 	return builder
 }
 
-// Build validates the builder configuration, completes the network construction process,
-// and returns the resulting Network.
+// Build validates the configured network, initializes its layers and returns it.
+// A network may contain only a body branch and no output heads.
 func (b *Builder) Build() (*Network, error) {
 	if err := b.validateBuilderState(); err != nil {
 		return nil, err
 	}
-
-	if len(b.network.BodyLayers) == 0 {
-		return nil, fmt.Errorf("builder: network has no body layers")
-	}
-	if len(b.network.OutputHeads) == 0 {
-		return nil, fmt.Errorf("builder: network has no at least one output head")
+	if err := b.network.Validate(); err != nil {
+		return nil, fmt.Errorf("builder: %w", err)
 	}
 
-	for headID, head := range b.network.OutputHeads {
-		layersCount := len(head.HeadLayers)
-		if layersCount == 0 {
-			return nil, fmt.Errorf("builder: network head '%s' has no layers", headID)
-		}
-	}
-
+	// Layer.Reset initializes trainable parameters as well as clearing layer caches.
 	b.network.Reset()
-
 	return b.network, nil
 }
 
-// BuildFromModel creates a network by restoring its architecture and parameters from a model stored in a ModelDTO.
-func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
-	// Validate model specification and parameters lengths
-	if len(modelDTO.Specification.BodyLayers) != len(modelDTO.Parameters.BodyLayers) {
-		return nil, fmt.Errorf("builder: model body layers specification does not match parameters")
-	}
-
-	if len(modelDTO.Specification.OutputHeads) != len(modelDTO.Parameters.OutputHeads) {
-		return nil, fmt.Errorf("builder: model output heads specification does not match parameters")
-	}
-
-	var layer Layer
-
-	signature := modelDTO.Metadata.Signature
-	inputShape := modelDTO.Specification.InputShape
-	network, err := NewNetwork(signature, inputShape)
-	if err != nil {
-		return nil, err
-	}
-
-	for lID, lSpec := range modelDTO.Specification.BodyLayers {
-		layer = nil
-		switch lSpec.TypeID {
-		case DenseLayerTypeID:
-			if lSpec.Activation == nil || lSpec.Activation.TypeID == "" {
-				return nil, fmt.Errorf("builder: undefined activation type ID")
-			}
-			activation, err := NewActivationByTypeID(lSpec.Activation.TypeID)
-			if err != nil {
-				return nil, fmt.Errorf("builder: %w", err)
-			}
-
-			layer, err = NewDenseLayer(lSpec.InputShape.Size(), lSpec.OutputShape.Size(), activation)
-			if err != nil {
-				return nil, fmt.Errorf("builder: %w", err)
-			}
-
-			if err = layer.RestoreParameters(modelDTO.Parameters.BodyLayers[lID]); err != nil {
-				return nil, fmt.Errorf("builder: %w", err)
-			}
-		case FlattenLayerTypeID:
-			layer, err = NewFlattenLayer(lSpec.InputShape)
-			if err != nil {
-				return nil, fmt.Errorf("builder: %w", err)
-			}
-		case SoftmaxLayerTypeID:
-			layer, err = NewSoftmaxLayer(lSpec.InputShape.Size())
-			if err != nil {
-				return nil, fmt.Errorf("builder: %w", err)
-			}
-		default:
-			return nil, fmt.Errorf("builder: undefined or unsuitable body layer type ID: %s", lSpec.TypeID)
-		}
-
-		network.BodyLayers = append(network.BodyLayers, layer)
-	}
-
-	if len(network.BodyLayers) == 0 {
-		return nil, fmt.Errorf("builder: cannot create output heads without body layers")
-	}
-
-	for hID, hSpec := range modelDTO.Specification.OutputHeads {
-		if hSpec == nil {
-			return nil, fmt.Errorf("builder: undefined head specification for head: %s", hID)
-		}
-		hParams, ok := modelDTO.Parameters.OutputHeads[hID]
-		if !ok || hParams == nil {
-			return nil, fmt.Errorf("builder: undefined head parameters for head: %s", hID)
-		}
-
-		if len(hSpec.HeadLayers) != len(hParams.HeadLayers) {
-			return nil, fmt.Errorf("builder: model head layers specification does not match parameters, head: %s", hID)
-		}
-
-		head := NewHead()
-		network.OutputHeads[hID] = head
-
-		for hlID, hlSpec := range hSpec.HeadLayers {
-			layer = nil
-			switch t := hlSpec.TypeID; t {
-			case DenseLayerTypeID:
-				if hlSpec.Activation == nil || hlSpec.Activation.TypeID == "" {
-					return nil, fmt.Errorf("builder: undefined activation type ID, head: %s", hID)
-				}
-				activation, err := NewActivationByTypeID(hlSpec.Activation.TypeID)
-				if err != nil {
-					return nil, fmt.Errorf("builder: %w", err)
-				}
-
-				layer, err = NewDenseLayer(hlSpec.InputShape.Size(), hlSpec.OutputShape.Size(), activation)
-				if err != nil {
-					return nil, fmt.Errorf("builder: %w", err)
-				}
-
-				if err = layer.RestoreParameters(hParams.HeadLayers[hlID]); err != nil {
-					return nil, fmt.Errorf("builder: %w", err)
-				}
-			case FlattenLayerTypeID:
-				layer, err = NewFlattenLayer(hlSpec.InputShape)
-				if err != nil {
-					return nil, fmt.Errorf("builder: %w", err)
-				}
-			case SoftmaxLayerTypeID:
-				layer, err = NewSoftmaxLayer(hlSpec.InputShape.Size())
-				if err != nil {
-					return nil, fmt.Errorf("builder: %w", err)
-				}
-			default:
-				return nil, fmt.Errorf("builder: undefined or unsuitable head layer type ID: %s, head: %s", t, hID)
-			}
-
-			head.HeadLayers = append(head.HeadLayers, layer)
-		}
-		if hSpec.SoftmaxTransformation == true {
-			var inputSize int
-			layer = nil
-			if len(head.HeadLayers) == 0 {
-				inputSize = network.BodyLayers[len(network.BodyLayers)-1].OutputShape().Size()
-			} else {
-				inputSize = head.HeadLayers[len(head.HeadLayers)-1].OutputShape().Size()
-			}
-
-			layer, err = NewSoftmaxLayer(inputSize)
-			if err != nil {
-				return nil, fmt.Errorf("builder: %w", err)
-			}
-
-			head.softmaxTransformation = layer.(*SoftmaxLayer)
-		}
-	}
-
-	return network, nil
-}
-
+// AddDenseLayer appends a Dense layer to the body branch.
 func (b *Builder) AddDenseLayer(size int, activation Activation) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-	if len(b.network.OutputHeads) != 0 {
-		b.setBuilderError(fmt.Errorf("builder: attempted to add body layer after head"))
+	if len(b.network.Branches) != 1 {
+		b.setBuilderError(fmt.Errorf("builder: body layers must be configured before adding child branches"))
 		return b
 	}
-
-	layer, err := NewDenseLayer(b.leadingBodyLayerSize(), size, activation)
-	if err != nil {
+	if err := b.addDenseLayer(b.network.Body, size, activation); err != nil {
 		b.setBuilderError(err)
-		return b
 	}
-
-	b.network.BodyLayers = append(b.network.BodyLayers, layer)
-
 	return b
 }
 
-// AddFlattenLayer adds a Flatten layer to the network body.
-//
-// Its input shape is taken from the input shape of the network
-// or from the output shape of the preceding layer.
-// The output shape is derived from an input shape.
+// AddFlattenLayer appends a Flatten layer to the body branch.
 func (b *Builder) AddFlattenLayer() *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-
-	if len(b.network.OutputHeads) != 0 {
-		b.setBuilderError(fmt.Errorf("builder: attempted to add body layer after head"))
+	if len(b.network.Branches) != 1 {
+		b.setBuilderError(fmt.Errorf("builder: body layers must be configured before adding child branches"))
 		return b
 	}
+	if err := b.addFlattenLayer(b.network.Body); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
 
-	layer, err := NewFlattenLayer(b.leadingBodyLayerShape())
+// AddBranch creates a branch whose input comes from the specified parent branch.
+// Use BodyBranchID to create a branch directly from the network body.
+func (b *Builder) AddBranch(branchID BranchID, parentID BranchID) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	parent, ok := b.network.Branch(parentID)
+	if !ok {
+		b.setBuilderError(fmt.Errorf("%w: parent branch %q does not exist", ErrInvalidBranch, parentID))
+		return b
+	}
+	if err := b.network.AddBranch(NewBranch(branchID, parent)); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
+
+// AddBranchDenseLayer appends a Dense layer to the specified branch.
+func (b *Builder) AddBranchDenseLayer(branchID BranchID, size int, activation Activation) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	branch, ok := b.network.Branch(branchID)
+	if !ok {
+		b.setBuilderError(fmt.Errorf("%w: branch %q does not exist", ErrInvalidBranch, branchID))
+		return b
+	}
+	if err := b.addDenseLayer(branch, size, activation); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
+
+// AddBranchFlattenLayer appends a Flatten layer to the specified branch.
+func (b *Builder) AddBranchFlattenLayer(branchID BranchID) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	branch, ok := b.network.Branch(branchID)
+	if !ok {
+		b.setBuilderError(fmt.Errorf("%w: branch %q does not exist", ErrInvalidBranch, branchID))
+		return b
+	}
+	if err := b.addFlattenLayer(branch); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
+
+// AddBranchSoftmaxLayer appends an ordinary Softmax layer to the specified branch.
+// Unlike an output-head transformation, this layer is part of the branch itself.
+func (b *Builder) AddBranchSoftmaxLayer(branchID BranchID) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	branch, ok := b.network.Branch(branchID)
+	if !ok {
+		b.setBuilderError(fmt.Errorf("%w: branch %q does not exist", ErrInvalidBranch, branchID))
+		return b
+	}
+	inputShape := b.branchInputShape(branch)
+	if inputShape.Rank() != 1 {
+		b.setBuilderError(fmt.Errorf("%w: Softmax layer requires a vector input, got shape %v", ErrInvalidBranch, inputShape))
+		return b
+	}
+	layer, err := NewSoftmaxLayer(inputShape.Size())
 	if err != nil {
 		b.setBuilderError(err)
 		return b
 	}
-
-	b.network.BodyLayers = append(b.network.BodyLayers, layer)
-
+	branch.Layers = append(branch.Layers, layer)
 	return b
 }
 
+// AddOutputHead associates an output head with an existing branch.
+func (b *Builder) AddOutputHead(headID HeadID, branchID BranchID) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	branch, ok := b.network.Branch(branchID)
+	if !ok {
+		b.setBuilderError(fmt.Errorf("%w: branch %q does not exist", ErrInvalidBranch, branchID))
+		return b
+	}
+	if err := b.network.AddOutputHead(headID, branch); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
+
+// AddHead creates a child branch of the body and associates an output head with it.
+// It is retained as a convenience for the common body-plus-head architecture.
 func (b *Builder) AddHead(headID HeadID) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-	if len(b.network.BodyLayers) == 0 {
-		b.setBuilderError(fmt.Errorf("builder: attempted to add output head to network without body layers"))
+	branchID := BranchID("head/" + string(headID))
+	if _, exists := b.network.Branch(branchID); exists {
+		b.setBuilderError(fmt.Errorf("%w: branch %q already exists", ErrInvalidBranch, branchID))
 		return b
 	}
-
-	head := NewHead()
-	b.network.OutputHeads[headID] = head
-
+	if err := b.network.AddBranch(NewBranch(branchID, b.network.Body)); err != nil {
+		b.setBuilderError(err)
+		return b
+	}
+	if err := b.network.AddOutputHead(headID, b.network.Branches[len(b.network.Branches)-1]); err != nil {
+		b.setBuilderError(err)
+	}
 	return b
 }
 
+// AddHeadDenseLayer appends a Dense layer to the branch associated with headID.
 func (b *Builder) AddHeadDenseLayer(headID HeadID, size int, activation Activation) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-
 	head, ok := b.network.OutputHeads[headID]
-	if !ok {
-		b.setBuilderError(fmt.Errorf("builder: attempted to add layer to unknown head '%s'", headID))
+	if !ok || head == nil {
+		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
 		return b
 	}
-
-	var layer *DenseLayer
-	var layerErr error
-	if len(head.HeadLayers) == 0 {
-		layer, layerErr = NewDenseLayer(b.leadingBodyLayerSize(), size, activation)
-	} else {
-		layer, layerErr = NewDenseLayer(b.leadingHeadLayerSize(headID), size, activation)
+	if err := b.addDenseLayer(head.Branch, size, activation); err != nil {
+		b.setBuilderError(err)
 	}
-	if layerErr != nil {
-		b.setBuilderError(layerErr)
-		return b
-	}
-
-	head.HeadLayers = append(head.HeadLayers, layer)
-
 	return b
 }
 
-// AddHeadSoftmaxLayer adds a Softmax layer to the specified head.
-//
-// The Softmax layer is an ordinary layer and may be used at any position in the head's layer stack.
-//
-// Its size is taken from the output size of the preceding layer because Softmax preserves the number of elements.
-// To produce a specific number of outputs, configure the preceding layer with the desired output size;
-// a Linear activation can be used when no additional activation is needed.
-//
-// When used as the last layer, the head produces a probability prediction.
-// Its learning objective must use a compatible loss, such as CrossEntropyLoss, but not SoftmaxCrossEntropyLoss.
-// Softmax as a layer is not synonymous with output processing.
+// AddHeadSoftmaxLayer appends an ordinary Softmax layer to the branch associated with headID.
 func (b *Builder) AddHeadSoftmaxLayer(headID HeadID) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-
 	head, ok := b.network.OutputHeads[headID]
-	if !ok {
-		b.setBuilderError(fmt.Errorf("builder: attempted to add layer to unknown output head '%s'", headID))
+	if !ok || head == nil {
+		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
 		return b
 	}
-
-	var layer *SoftmaxLayer
-	var layerErr error
-	if len(head.HeadLayers) == 0 {
-		layer, layerErr = NewSoftmaxLayer(b.leadingBodyLayerSize())
-	} else {
-		layer, layerErr = NewSoftmaxLayer(b.leadingHeadLayerSize(headID))
-	}
-	if layerErr != nil {
-		b.setBuilderError(layerErr)
-		return b
-	}
-
-	head.HeadLayers = append(head.HeadLayers, layer)
-
-	return b
+	return b.AddBranchSoftmaxLayer(head.Branch.ID)
 }
 
-// WithHeadSoftmaxTransformation enables Softmax transformation which converts
-// a head's raw output into the probability distribution.
-// It is applied during prediction and is not part of the ordinary backward graph.
-//
-// Softmax transformation affects how the head's learning output is
-// interpreted and therefore which Loss is compatible with the head.
-// Precisely, Softmax transformation is paired with SoftmaxCrossEntropyLoss,
-// which operates directly on the raw logits.
-// The transformation itself is not executed during backward propagation.
+// WithHeadSoftmaxTransformation configures the output-head-only Softmax transformation.
+// The transformation is not an ordinary branch layer.
 func (b *Builder) WithHeadSoftmaxTransformation(headID HeadID) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-
 	head, ok := b.network.OutputHeads[headID]
-	if !ok {
-		b.setBuilderError(fmt.Errorf("builder: attempted to enable Softmax transformation for unknown output head '%s'", headID))
+	if !ok || head == nil {
+		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
 		return b
 	}
-
-	var layer *SoftmaxLayer
-	var layerErr error
-	if len(head.HeadLayers) == 0 {
-		layer, layerErr = NewSoftmaxLayer(b.leadingBodyLayerSize())
-	} else {
-		layer, layerErr = NewSoftmaxLayer(b.leadingHeadLayerSize(headID))
-	}
-	if layerErr != nil {
-		b.setBuilderError(layerErr)
-		return b
-	}
-
-	head.softmaxTransformation = layer
-
+	head.SetTransformation(NewSoftmaxTransformation())
 	return b
 }
 
+// WithHeadLoss configures the default loss for an output head.
+// A LearningObjective can override this loss for an individual learning operation.
+func (b *Builder) WithHeadLoss(headID HeadID, loss Loss) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	head, ok := b.network.OutputHeads[headID]
+	if !ok || head == nil {
+		b.setBuilderError(fmt.Errorf("%w: output head %q does not exist", ErrInvalidOutputHead, headID))
+		return b
+	}
+	if loss == nil {
+		b.setBuilderError(fmt.Errorf("%w: loss for output head %q is nil", ErrInvalidInput, headID))
+		return b
+	}
+	head.SetLoss(loss)
+	return b
+}
+
+func (b *Builder) addDenseLayer(branch *Branch, size int, activation Activation) error {
+	inputShape := b.branchInputShape(branch)
+	if inputShape.Rank() != 1 {
+		return fmt.Errorf("%w: Dense layer requires a vector input, got shape %v", ErrInvalidBranch, inputShape)
+	}
+	layer, err := NewDenseLayer(inputShape.Size(), size, activation)
+	if err != nil {
+		return err
+	}
+	branch.Layers = append(branch.Layers, layer)
+	return nil
+}
+
+func (b *Builder) addFlattenLayer(branch *Branch) error {
+	inputShape := b.branchInputShape(branch)
+	layer, err := NewFlattenLayer(inputShape)
+	if err != nil {
+		return err
+	}
+	branch.Layers = append(branch.Layers, layer)
+	return nil
+}
+
+func (b *Builder) branchInputShape(branch *Branch) Shape {
+	if len(branch.Layers) > 0 {
+		return branch.Layers[len(branch.Layers)-1].OutputShape()
+	}
+	if branch.Parent != nil {
+		return b.network.branchOutputShape(branch.Parent)
+	}
+	return b.network.inputShape.Clone()
+}
+
 func (b *Builder) setBuilderError(err error) {
-	b.builderErr = err
+	if b.builderErr == nil {
+		b.builderErr = err
+	}
 }
 
 func (b *Builder) validateBuilderState() error {
@@ -364,47 +287,227 @@ func (b *Builder) validateBuilderState() error {
 }
 
 func (b *Builder) isValidBuilderState() bool {
-	return b.validateBuilderState() == nil
+	return b != nil && b.network != nil && b.validateBuilderState() == nil
 }
 
-func (b *Builder) leadingBodyLayer() Layer {
-	if len(b.network.BodyLayers) == 0 {
-		return nil
+// BuildFromModel restores a Network from model format version 1 or 2.
+func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
+	if modelDTO == nil || modelDTO.Metadata == nil || modelDTO.Specification == nil || modelDTO.Parameters == nil {
+		return nil, fmt.Errorf("%w: model is incomplete", ErrInvalidInput)
 	}
 
-	return b.network.BodyLayers[len(b.network.BodyLayers)-1]
+	switch modelDTO.FormatVersion {
+	case 1:
+		return buildFromModelV1(modelDTO)
+	case CurrentModelFormatVersion:
+		return buildFromModelV2(modelDTO)
+	default:
+		return nil, fmt.Errorf("%w: unsupported model format version %d", ErrInvalidInput, modelDTO.FormatVersion)
+	}
 }
 
-func (b *Builder) leadingBodyLayerShape() Shape {
-	if len(b.network.BodyLayers) == 0 {
-		return b.network.inputShape
+func buildFromModelV1(modelDTO *ModelDTO) (*Network, error) {
+	spec := modelDTO.Specification
+	params := modelDTO.Parameters
+	if len(spec.BodyLayers) != len(params.BodyLayers) {
+		return nil, fmt.Errorf("%w: model body layer specification and parameter counts differ", ErrInvalidInput)
 	}
 
-	return b.network.BodyLayers[len(b.network.BodyLayers)-1].OutputShape()
+	network, err := NewNetwork(modelDTO.Metadata.Signature, spec.InputShape)
+	if err != nil {
+		return nil, err
+	}
+
+	for index, layerSpec := range spec.BodyLayers {
+		layer, err := buildLayerFromDTO(layerSpec, params.BodyLayers[index])
+		if err != nil {
+			return nil, fmt.Errorf("builder: body layer %d: %w", index, err)
+		}
+		network.Body.Layers = append(network.Body.Layers, layer)
+	}
+
+	for headID, headSpec := range spec.OutputHeads {
+		if headSpec == nil {
+			return nil, fmt.Errorf("%w: output head %q has no specification", ErrInvalidInput, headID)
+		}
+		headParams, exists := params.OutputHeads[headID]
+		if !exists || headParams == nil {
+			return nil, fmt.Errorf("%w: output head %q has no parameters", ErrInvalidInput, headID)
+		}
+		if len(headSpec.HeadLayers) != len(headParams.HeadLayers) {
+			return nil, fmt.Errorf("%w: layer specification and parameter counts differ for output head %q", ErrInvalidInput, headID)
+		}
+
+		branchID := BranchID("head/" + string(headID))
+		branch := NewBranch(branchID, network.Body)
+		if err := network.AddBranch(branch); err != nil {
+			return nil, err
+		}
+		for index, layerSpec := range headSpec.HeadLayers {
+			layer, err := buildLayerFromDTO(layerSpec, headParams.HeadLayers[index])
+			if err != nil {
+				return nil, fmt.Errorf("builder: output head %q layer %d: %w", headID, index, err)
+			}
+			branch.Layers = append(branch.Layers, layer)
+		}
+
+		if err := network.AddOutputHead(headID, branch); err != nil {
+			return nil, err
+		}
+		if headSpec.SoftmaxTransformation {
+			network.OutputHeads[headID].SetTransformation(NewSoftmaxTransformation())
+		}
+	}
+
+	if err := network.Validate(); err != nil {
+		return nil, fmt.Errorf("builder: restored version 1 model: %w", err)
+	}
+	return network, nil
 }
 
-func (b *Builder) leadingBodyLayerSize() int {
-	if len(b.network.BodyLayers) == 0 {
-		return b.network.inputShape.Size()
+func buildFromModelV2(modelDTO *ModelDTO) (*Network, error) {
+	spec := modelDTO.Specification
+	params := modelDTO.Parameters
+	if len(spec.Branches) == 0 {
+		return nil, fmt.Errorf("%w: model has no branch specifications", ErrInvalidInput)
+	}
+	if len(params.Branches) != len(spec.Branches) {
+		return nil, fmt.Errorf("%w: branch specification and parameter counts differ", ErrInvalidInput)
 	}
 
-	return b.network.BodyLayers[len(b.network.BodyLayers)-1].OutputShape().Size()
+	network, err := NewNetwork(modelDTO.Metadata.Signature, spec.InputShape)
+	if err != nil {
+		return nil, err
+	}
+
+	branchesByID := make(map[BranchID]*Branch, len(spec.Branches))
+	for index, branchSpec := range spec.Branches {
+		if branchSpec == nil {
+			return nil, fmt.Errorf("%w: branch specification at index %d is nil", ErrInvalidInput, index)
+		}
+		if branchSpec.ID == "" {
+			return nil, fmt.Errorf("%w: branch specification at index %d has an empty ID", ErrInvalidInput, index)
+		}
+		if _, exists := branchesByID[branchSpec.ID]; exists {
+			return nil, fmt.Errorf("%w: duplicate branch ID %q in model", ErrInvalidInput, branchSpec.ID)
+		}
+
+		var branch *Branch
+		if branchSpec.ID == BodyBranchID {
+			branch = network.Body
+		} else {
+			branch = NewBranch(branchSpec.ID, nil)
+		}
+		branchesByID[branchSpec.ID] = branch
+	}
+	bodyFound := false
+	for _, branchSpec := range spec.Branches {
+		if branchSpec.ID == BodyBranchID {
+			if branchSpec.ParentID != nil {
+				return nil, fmt.Errorf("%w: body branch must not have a parent", ErrInvalidInput)
+			}
+			bodyFound = true
+			continue
+		}
+		if branchSpec.ParentID == nil {
+			return nil, fmt.Errorf("%w: non-body branch %q has no parent ID", ErrInvalidInput, branchSpec.ID)
+		}
+		parent, exists := branchesByID[*branchSpec.ParentID]
+		if !exists {
+			return nil, fmt.Errorf("%w: parent branch %q of branch %q does not exist", ErrInvalidInput, *branchSpec.ParentID, branchSpec.ID)
+		}
+		branchesByID[branchSpec.ID].Parent = parent
+	}
+	if !bodyFound {
+		return nil, fmt.Errorf("%w: model does not define the body branch", ErrInvalidInput)
+	}
+
+	network.Branches = make([]*Branch, 0, len(spec.Branches))
+	for _, branchSpec := range spec.Branches {
+		branch := branchesByID[branchSpec.ID]
+		network.Branches = append(network.Branches, branch)
+
+		branchParams, exists := params.Branches[branchSpec.ID]
+		if !exists {
+			return nil, fmt.Errorf("%w: parameters for branch %q are missing", ErrInvalidInput, branchSpec.ID)
+		}
+		if len(branchSpec.Layers) != len(branchParams) {
+			return nil, fmt.Errorf("%w: layer specification and parameter counts differ for branch %q", ErrInvalidInput, branchSpec.ID)
+		}
+		for layerIndex, layerSpec := range branchSpec.Layers {
+			layer, err := buildLayerFromDTO(layerSpec, branchParams[layerIndex])
+			if err != nil {
+				return nil, fmt.Errorf("builder: branch %q layer %d: %w", branchSpec.ID, layerIndex, err)
+			}
+			branch.Layers = append(branch.Layers, layer)
+		}
+	}
+
+	for headID, headSpec := range spec.OutputHeads {
+		if headSpec == nil {
+			return nil, fmt.Errorf("%w: output head %q has no specification", ErrInvalidInput, headID)
+		}
+		branch, exists := branchesByID[headSpec.BranchID]
+		if !exists {
+			return nil, fmt.Errorf("%w: output head %q references unknown branch %q", ErrInvalidInput, headID, headSpec.BranchID)
+		}
+		if err := network.AddOutputHead(headID, branch); err != nil {
+			return nil, err
+		}
+		if headSpec.LossTypeID != "" {
+			loss, err := NewLossByTypeID(headSpec.LossTypeID)
+			if err != nil {
+				return nil, err
+			}
+			network.OutputHeads[headID].SetLoss(loss)
+		}
+		if headSpec.Transformation != "" {
+			transformation, err := NewTransformationByTypeID(headSpec.Transformation)
+			if err != nil {
+				return nil, err
+			}
+			network.OutputHeads[headID].SetTransformation(transformation)
+		}
+	}
+
+	if err := network.Validate(); err != nil {
+		return nil, fmt.Errorf("builder: restored version 2 model: %w", err)
+	}
+	return network, nil
 }
 
-func (b *Builder) leadingHeadLayer(headID HeadID) Layer {
-	head, ok := b.network.OutputHeads[headID]
-	if !ok || len(head.HeadLayers) == 0 {
-		return b.leadingBodyLayer()
+func buildLayerFromDTO(spec *LayerSpecificationDTO, params *LayerParametersDTO) (Layer, error) {
+	if spec == nil {
+		return nil, fmt.Errorf("%w: layer specification is nil", ErrInvalidInput)
+	}
+	if params == nil {
+		return nil, fmt.Errorf("%w: layer parameters are nil", ErrInvalidInput)
 	}
 
-	return head.HeadLayers[len(head.HeadLayers)-1]
-}
-
-func (b *Builder) leadingHeadLayerSize(headID HeadID) int {
-	head, ok := b.network.OutputHeads[headID]
-	if !ok || len(head.HeadLayers) == 0 {
-		return b.leadingBodyLayerSize()
+	var layer Layer
+	var err error
+	switch spec.TypeID {
+	case DenseLayerTypeID:
+		if spec.Activation == nil || spec.Activation.TypeID == "" {
+			return nil, fmt.Errorf("%w: Dense layer activation type ID is missing", ErrInvalidInput)
+		}
+		activation, err := NewActivationByTypeID(spec.Activation.TypeID)
+		if err != nil {
+			return nil, err
+		}
+		layer, err = NewDenseLayer(spec.InputShape.Size(), spec.OutputShape.Size(), activation)
+	case FlattenLayerTypeID:
+		layer, err = NewFlattenLayer(spec.InputShape)
+	case SoftmaxLayerTypeID:
+		layer, err = NewSoftmaxLayer(spec.InputShape.Size())
+	default:
+		return nil, fmt.Errorf("%w: unsupported layer type ID %q", ErrInvalidInput, spec.TypeID)
 	}
-
-	return head.HeadLayers[len(head.HeadLayers)-1].OutputShape().Size()
+	if err != nil {
+		return nil, err
+	}
+	if err := layer.RestoreParameters(params); err != nil {
+		return nil, err
+	}
+	return layer, nil
 }

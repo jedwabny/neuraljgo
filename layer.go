@@ -18,13 +18,17 @@ type Layer interface {
 
 	TrainingCache() *TrainingCache
 
+	// ClearTrainingCache removes data retained for backward propagation without
+	// changing the layer's parameters.
+	ClearTrainingCache()
+
 	// Specification returns the layer specification for model serialization.
 	Specification() *LayerSpecificationDTO
 
 	// Parameters returns the layer parameters for model serialization.
 	Parameters() *LayerParametersDTO
 
-	// LoadParameters restores the layer parameters from a DTO.
+	// RestoreParameters restores the layer parameters from a DTO.
 	// It returns an error if the parameters do not match the layer structure.
 	RestoreParameters(*LayerParametersDTO) error
 
@@ -34,6 +38,7 @@ type Layer interface {
 	// OutputShape returns a copy of the output shape.
 	OutputShape() Shape
 
+	// Reset clears training cache and resets layer parameters.
 	Reset() error
 }
 

@@ -1,17 +1,11 @@
 package neuraljgo
 
-import (
-	"fmt"
-	"slices"
-)
+import "fmt"
 
 type HeadID string
 
-// Predefined head identifiers used for creating and addressing network heads.
-// They do not impose any configuration on the corresponding head.
-//
-// The predefined values cover the most common use cases and are intended as convenient starting points.
-// The set can be extended in user code.
+// Predefined output-head identifiers. They do not impose a configuration
+// on the corresponding output head.
 const (
 	OutputHead         HeadID = "output"
 	PolicyHead         HeadID = "policy"
@@ -20,78 +14,99 @@ const (
 	RegressionHead     HeadID = "regression"
 )
 
-// Head of Neural Network
+// Head represents an optional named output of a branch.
+// It does not own layers; the referenced Branch owns the computation.
 type Head struct {
-	HeadLayers []Layer
+	Branch         *Branch
+	Transformation Transformation
 
-	// softmaxTransformation if not nil, converts a head's raw output into the probability distribution.
-	// It is applied during prediction and is not part of the ordinary backward graph.
-	softmaxTransformation *SoftmaxLayer
+	loss Loss
 }
 
+// NewHeadForBranch creates an output head associated with branch.
+func NewHeadForBranch(branch *Branch) *Head {
+	return &Head{Branch: branch}
+}
+
+// NewHead creates an unassociated output head.
+// Deprecated: use NewHeadForBranch and provide its branch.
 func NewHead() *Head {
-	return &Head{
-		HeadLayers:            make([]Layer, 0, 10), // arbitrary initial capacity
-		softmaxTransformation: nil,
+	return NewHeadForBranch(nil)
+}
+
+// SetTransformation configures the transformation applied to the branch output.
+func (h *Head) SetTransformation(transformation Transformation) {
+	if h != nil {
+		h.Transformation = transformation
 	}
 }
 
+// SoftmaxTransformation reports whether this output head uses a softmax transformation.
 func (h *Head) SoftmaxTransformation() bool {
-	return h.softmaxTransformation != nil
-}
-
-func (h *Head) Reset() {
-	for _, layer := range h.HeadLayers {
-		layer.Reset()
+	if h == nil {
+		return false
+	}
+	switch h.Transformation.(type) {
+	case SoftmaxTransformation, *SoftmaxTransformation:
+		return true
+	default:
+		return false
 	}
 }
 
-// Forward propagates the input through all layers of the head.
-//
-// The returned tensor is the output produced by the head.
+// SetLoss sets the default loss used when a learning objective does not
+// supply an explicit loss.
+func (h *Head) SetLoss(loss Loss) {
+	if h != nil {
+		h.loss = loss
+	}
+}
+
+// Loss returns the default loss configured for this output head.
+func (h *Head) Loss() Loss {
+	if h == nil {
+		return nil
+	}
+	return h.loss
+}
+
+// Forward transforms the raw branch output when a transformation is configured.
 func (h *Head) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
+	if h == nil {
+		return nil, fmt.Errorf("%w: output head is nil", ErrInvalidOutputHead)
+	}
 	if input == nil {
-		return nil, fmt.Errorf("head forward: input tensor is nil")
+		return nil, fmt.Errorf("%w: output head input is nil", ErrInvalidInput)
 	}
-
-	var err error
-	x := input.Clone()
-
-	for _, layer := range h.HeadLayers {
-		x, err = layer.Forward(x, storeTrainingCache)
-		if err != nil {
-			return nil, err
-		}
+	if h.Transformation == nil {
+		return input.Clone(), nil
 	}
-
-	if h.softmaxTransformation != nil {
-		x, err = h.softmaxTransformation.Forward(x, storeTrainingCache)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return x, nil
+	return h.Transformation.Transform(input, storeTrainingCache)
 }
 
-// Backward propagates the output gradient through all layers of the head.
-//
-// The returned tensor is the gradient with respect to the head input,
-// which is the shared output of the network body.
+// Backward propagates a gradient through the configured transformation.
+// Without a transformation, the gradient is returned unchanged.
 func (h *Head) Backward(outputGrad *Tensor) (*Tensor, error) {
+	if h == nil {
+		return nil, fmt.Errorf("%w: output head is nil", ErrInvalidOutputHead)
+	}
 	if outputGrad == nil {
-		return nil, fmt.Errorf("head backward: output gradient tensor is nil")
+		return nil, fmt.Errorf("%w: output head gradient is nil", ErrInvalidInput)
+	}
+	if h.Transformation == nil {
+		return outputGrad.Clone(), nil
 	}
 
-	inputGrad := outputGrad.Clone()
-	var err error
-
-	for _, layer := range slices.Backward(h.HeadLayers) {
-		inputGrad, err = layer.Backward(inputGrad)
-		if err != nil {
-			return nil, fmt.Errorf("head backward: %w", err)
-		}
+	transformation, ok := h.Transformation.(DifferentiableTransformation)
+	if !ok {
+		return nil, fmt.Errorf("%w: transformation %q does not support backward propagation", ErrInvalidOutputHead, h.Transformation.TypeID())
 	}
+	return transformation.Backward(outputGrad)
+}
 
-	return inputGrad, nil
+// Reset clears the state of the head's transformation.
+func (h *Head) Reset() {
+	if h != nil && h.Transformation != nil {
+		h.Transformation.Reset()
+	}
 }
