@@ -162,7 +162,12 @@ func TestForwardFailureClearsCachesForAllBranches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	network.Body.Layers = append(network.Body.Layers, first, second)
+	network.Body.Layers = append(network.Body.Layers, first)
+	child := NewBranch("child", network.Body)
+	child.Layers = append(child.Layers, second)
+	if err := network.AddBranch(child); err != nil {
+		t.Fatal(err)
+	}
 
 	input := NewVector([]float64{1, 2, 3})
 	if _, err := first.Forward(input, true); err != nil {
@@ -172,16 +177,61 @@ func TestForwardFailureClearsCachesForAllBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Corrupt the second layer's parameters so that execution fails after
-	// the first layer has populated its cache.
+	// Corrupt the child layer's parameters so that execution fails after
+	// the body layer has populated its cache.
 	second.weights.data = nil
 	if _, _, err := network.forward(input, true); err == nil {
 		t.Fatal("expected forward to fail")
 	}
 	if first.TrainingCache() != nil {
-		t.Fatal("first layer retained a partial training cache after forward failure")
+		t.Fatal("body layer retained a partial training cache after forward failure")
 	}
 	if second.TrainingCache() != nil {
-		t.Fatal("failing layer retained a training cache after forward failure")
+		t.Fatal("failing branch layer retained a training cache after forward failure")
+	}
+}
+
+func TestBuildFromModelV1MigratesLegacyHeadsToBranches(t *testing.T) {
+	model := &ModelDTO{
+		FormatVersion: 1,
+		Metadata: &MetadataDTO{
+			Signature: "legacy",
+		},
+		Specification: &SpecificationDTO{
+			InputShape: NewShape(3),
+			BodyLayers: []*LayerSpecificationDTO{},
+			OutputHeads: map[HeadID]*HeadSpecificationDTO{
+				PolicyHead: {
+					HeadLayers:            []*LayerSpecificationDTO{},
+					SoftmaxTransformation: true,
+				},
+			},
+		},
+		Parameters: &ParametersDTO{
+			BodyLayers: []*LayerParametersDTO{},
+			OutputHeads: map[HeadID]*HeadParametersDTO{
+				PolicyHead: {
+					HeadLayers: []*LayerParametersDTO{},
+				},
+			},
+		},
+	}
+
+	network, err := BuildFromModel(model)
+	if err != nil {
+		t.Fatalf("failed to restore version 1 model: %v", err)
+	}
+	if len(network.Branches) != 2 {
+		t.Fatalf("expected legacy head to become a branch, got %d branches", len(network.Branches))
+	}
+	head := network.OutputHeads[PolicyHead]
+	if head == nil || head.Branch == nil {
+		t.Fatal("legacy output head was not associated with a branch")
+	}
+	if !head.SoftmaxTransformation() {
+		t.Fatal("legacy softmax transformation was not restored")
+	}
+	if err := network.Validate(); err != nil {
+		t.Fatalf("migrated network is invalid: %v", err)
 	}
 }
