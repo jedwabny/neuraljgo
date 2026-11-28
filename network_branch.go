@@ -9,7 +9,7 @@ type BranchID string
 const BodyBranchID BranchID = "body"
 
 // Branch is a sequential processing path within a Network.
-// Its input is the output of Parent. The body branch is the root and has no parent.
+// A non-root branch receives its input from Parent; the body receives network input.
 type Branch struct {
 	ID       BranchID
 	Parent   *Branch

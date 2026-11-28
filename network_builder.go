@@ -268,7 +268,7 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 		}
 	}
 
-		for _, branchSpec := range spec.Branches {
+	for _, branchSpec := range spec.Branches {
 		branch := branchesByID[branchSpec.ID]
 
 		branchParams, exists := params.Branches[branchSpec.ID]
