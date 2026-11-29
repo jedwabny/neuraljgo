@@ -15,11 +15,10 @@ go get github.com/jedwabny/neuraljgo
 ## Initialize a network
 
 ```go
-signature := "emnist-letters"
 inputShape := neuraljgo.NewShape(28, 28)
 outputClasses := 26
 
-nn, err := neuraljgo.NewBuilder(signature, inputShape).
+nn, err := neuraljgo.NewBuilder(inputShape).
     AddFlattenLayer().
     AddDenseLayer(512, neuraljgo.ReLUActivation{}).
     AddDenseLayer(256, neuraljgo.ReLUActivation{}).
@@ -58,7 +57,7 @@ result, err := nn.Learn(
 The builder is a convenience for common architectures. A network can also be constructed and extended directly:
 
 ```go
-nn, err := neuraljgo.NewNetwork("feature-model", neuraljgo.NewShape(128))
+nn, err := neuraljgo.NewNetwork(neuraljgo.NewShape(128))
 if err != nil {
     return err
 }
@@ -99,4 +98,33 @@ if err := nn.Validate(); err != nil {
 }
 ```
 
-`Network.Validate` checks branch membership, parent relationships, unique IDs, layer shape compatibility, and the one-output-head-per-branch constraint.
+`Network.Validate` checks branch membership, parent-child relationships, unique IDs, layer shape compatibility, and the one-output-head-per-branch constraint.
+
+## Model identity and locking
+
+A network can carry optional identity metadata. Restoring a model with an identity locks it against `Network.Learn` and `Network.Reset`. Updating its generation or assigning a different identity unlocks it.
+
+```go
+network.SetIdentity(&neuraljgo.IdentityDTO{
+    ID:         "letters-model",
+    Name:       "Letters classifier",
+    Version:    "1.0.0",
+    Generation: 1,
+    Task:       "classification",
+})
+
+model := network.ModelDTO()
+loaded, err := neuraljgo.BuildFromModel(model)
+if err != nil {
+    return err
+}
+
+// Prediction is still available while the loaded model is locked.
+prediction, err := loaded.Predict(input)
+
+// Start another training generation.
+if err := loaded.IncrementGeneration(); err != nil {
+    return err
+}
+```
+

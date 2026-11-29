@@ -1,22 +1,33 @@
 package neuraljgo
 
+import "time"
+
 // ModelFormatVersion identifies the current unfinished model representation.
 const ModelFormatVersion = 1
 
 type ModelDTO struct {
 	FormatVersion int               `json:"format_version"`
-	Metadata      *MetadataDTO      `json:"metadata"`
+	Identity      *IdentityDTO      `json:"identity,omitempty"`
 	Specification *SpecificationDTO `json:"specification"`
 	Parameters    *ParametersDTO    `json:"parameters"`
 }
 
-type MetadataDTO struct {
-	Signature string `json:"signature"`
+// IdentityDTO contains optional metadata identifying and describing a model.
+type IdentityDTO struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description"`
+	Version        string    `json:"version"`
+	Generation     int       `json:"generation"`
+	Task           string    `json:"task"`
+	DatasetName    string    `json:"dataset_name"`
+	DatasetVersion string    `json:"dataset_version"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type SpecificationDTO struct {
-	InputShape  Shape                                      `json:"input_shape"`
-	Branches    []*BranchSpecificationDTO                  `json:"branches"`
+	InputShape  Shape                                         `json:"input_shape"`
+	Branches    []*BranchSpecificationDTO                     `json:"branches"`
 	OutputHeads map[OutputHeadID]*OutputHeadSpecificationDTO `json:"output_heads"`
 }
 

@@ -7,11 +7,11 @@ type Builder struct {
 	builderErr error
 }
 
-// NewBuilder creates a Network builder with the given signature and input shape.
+// NewBuilder creates a Network builder with the given input shape.
 // An input shape represents one input sample and excludes any batch dimension.
-func NewBuilder(signature string, inputShape Shape) *Builder {
+func NewBuilder(inputShape Shape) *Builder {
 	builder := &Builder{}
-	network, err := NewNetwork(signature, inputShape)
+	network, err := NewNetwork(inputShape)
 	if err != nil {
 		builder.setBuilderError(err)
 		return builder
@@ -30,8 +30,9 @@ func (b *Builder) Build() (*Network, error) {
 		return nil, fmt.Errorf("builder: %w", err)
 	}
 
-	// Layer.Reset initializes trainable parameters as well as clearing layer caches.
-	b.network.Reset()
+	if err := b.network.Reset(); err != nil {
+		return nil, fmt.Errorf("builder: network reset: %w", err)
+	}
 	return b.network, nil
 }
 
@@ -205,7 +206,7 @@ func (b *Builder) isValidBuilderState() bool {
 
 // BuildFromModel restores a Network from the current unfinished model format.
 func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
-	if modelDTO == nil || modelDTO.Metadata == nil || modelDTO.Specification == nil || modelDTO.Parameters == nil {
+	if modelDTO == nil || modelDTO.Specification == nil || modelDTO.Parameters == nil {
 		return nil, fmt.Errorf("%w: model is incomplete", ErrInvalidInput)
 	}
 	if modelDTO.FormatVersion != ModelFormatVersion {
@@ -220,7 +221,7 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 		return nil, fmt.Errorf("%w: branch specification and parameter counts differ", ErrInvalidInput)
 	}
 
-	network, err := NewNetwork(modelDTO.Metadata.Signature, spec.InputShape)
+	network, err := NewNetwork(spec.InputShape)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +319,10 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 
 	if err := network.Validate(); err != nil {
 		return nil, fmt.Errorf("builder: restored model: %w", err)
+	}
+	if modelDTO.Identity != nil {
+		network.SetIdentity(modelDTO.Identity)
+		network.LockModel()
 	}
 	return network, nil
 }

@@ -3,10 +3,11 @@ package neuraljgo
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestNewNetworkCreatesRootBodyAndNoOutputHeads(t *testing.T) {
-	network, err := NewNetwork("headless", NewShape(3))
+	network, err := NewNetwork(NewShape(3))
 	if err != nil { t.Fatal(err) }
 	if network.Body == nil || network.Body.Parent != nil || network.Body.ID != BodyBranchID {
 		t.Fatal("network body is not a valid root branch")
@@ -18,7 +19,7 @@ func TestNewNetworkCreatesRootBodyAndNoOutputHeads(t *testing.T) {
 }
 
 func TestBranchesAreRegisteredThroughTheirParent(t *testing.T) {
-	network, err := NewNetwork("tree", NewShape(3))
+	network, err := NewNetwork(NewShape(3))
 	if err != nil { t.Fatal(err) }
 
 	left, right, leaf := NewBranch("left"), NewBranch("right"), NewBranch("leaf")
@@ -57,7 +58,7 @@ func TestBranchAddChildRejectsSecondParentAndCycles(t *testing.T) {
 }
 
 func TestNetworkValidateRejectsInconsistentParentChildLinks(t *testing.T) {
-	network, err := NewNetwork("inconsistent", NewShape(3))
+	network, err := NewNetwork(NewShape(3))
 	if err != nil { t.Fatal(err) }
 	child := NewBranch("child")
 	if err := network.Body.AddChild(child); err != nil { t.Fatal(err) }
@@ -68,7 +69,7 @@ func TestNetworkValidateRejectsInconsistentParentChildLinks(t *testing.T) {
 }
 
 func TestNetworkAddOutputHeadEnforcesOneOutputHeadPerBranch(t *testing.T) {
-	network, err := NewNetwork("heads", NewShape(3))
+	network, err := NewNetwork(NewShape(3))
 	if err != nil { t.Fatal(err) }
 	branch := NewBranch("policy-branch")
 	if err := network.Body.AddChild(branch); err != nil { t.Fatal(err) }
@@ -79,7 +80,7 @@ func TestNetworkAddOutputHeadEnforcesOneOutputHeadPerBranch(t *testing.T) {
 }
 
 func TestBuilderBuildsHeadlessNetworkWithNestedBranches(t *testing.T) {
-	builder := NewBuilder("nested", NewShape(3)).
+	builder := NewBuilder(NewShape(3)).
 		AddDenseLayer(4, LinearActivation{}).
 		AddBranch("features", BodyBranchID).
 		AddBranchDenseLayer("features", 2, ReLUActivation{}).
@@ -97,7 +98,7 @@ func TestBuilderBuildsHeadlessNetworkWithNestedBranches(t *testing.T) {
 }
 
 func TestNetworkModelDTORoundTrip(t *testing.T) {
-	builder := NewBuilder("round-trip", NewShape(3)).
+	builder := NewBuilder(NewShape(3)).
 		AddDenseLayer(4, LinearActivation{}).
 		AddBranch("policy-path", BodyBranchID).
 		AddBranchDenseLayer("policy-path", 2, LinearActivation{}).
@@ -121,7 +122,7 @@ func TestNetworkModelDTORoundTrip(t *testing.T) {
 }
 
 func TestLearnUsesOutputHeadLossWeightsAcrossBranches(t *testing.T) {
-	builder := NewBuilder("multi-head", NewShape(2)).
+	builder := NewBuilder(NewShape(2)).
 		AddDenseLayer(3, LinearActivation{}).
 		AddBranch("policy", BodyBranchID).
 		AddBranchDenseLayer("policy", 2, LinearActivation{}).
@@ -148,7 +149,7 @@ func TestLearnUsesOutputHeadLossWeightsAcrossBranches(t *testing.T) {
 }
 
 func TestOutputHeadCanBeAttachedToBodyBranch(t *testing.T) {
-	builder := NewBuilder("body-output", NewShape(2)).
+	builder := NewBuilder(NewShape(2)).
 		AddDenseLayer(1, LinearActivation{}).
 		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
 	network, err := builder.Build()
@@ -159,7 +160,7 @@ func TestOutputHeadCanBeAttachedToBodyBranch(t *testing.T) {
 }
 
 func TestForwardFailureClearsCachesAcrossBranches(t *testing.T) {
-	network, err := NewNetwork("cache-clear", NewShape(3))
+	network, err := NewNetwork(NewShape(3))
 	if err != nil { t.Fatal(err) }
 	first, err := NewDenseLayer(3, 4, LinearActivation{})
 	if err != nil { t.Fatal(err) }
@@ -176,4 +177,173 @@ func TestForwardFailureClearsCachesAcrossBranches(t *testing.T) {
 	if _, _, err := network.forward(input, true); err == nil { t.Fatal("expected forward to fail") }
 	if first.TrainingCache() != nil { t.Fatal("body layer retained a partial training cache after forward failure") }
 	if second.TrainingCache() != nil { t.Fatal("failing branch layer retained a training cache after forward failure") }
+}
+
+
+func TestModelIdentityIsCopiedAndSelectiveChangesUnlock(t *testing.T) {
+	network, err := NewNetwork(NewShape(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity := &IdentityDTO{
+		ID:             "model-001",
+		Name:           "Letters",
+		Description:    "Initial description",
+		Version:        "1.0.0",
+		Generation:     3,
+		Task:           "classification",
+		DatasetName:    "EMNIST",
+		DatasetVersion: "letters-v1",
+	}
+	network.SetIdentity(identity)
+	identity.ID = "mutated-outside"
+
+	if got := network.Identity().ID; got != "model-001" {
+		t.Fatalf("identity was not copied on assignment: got %q", got)
+	}
+
+	network.LockModel()
+	copy := network.Identity()
+	copy.Description = "Updated description"
+	network.SetIdentity(copy)
+	if !network.ModelLocked() {
+		t.Fatal("changing only Description should not unlock the network")
+	}
+
+	if err := network.SetIdentityCreatedNow(); err != nil {
+		t.Fatal(err)
+	}
+	if !network.ModelLocked() {
+		t.Fatal("updating CreatedAt should not unlock the network")
+	}
+
+	copy = network.Identity()
+	copy.Generation++
+	network.SetIdentity(copy)
+	if network.ModelLocked() {
+		t.Fatal("changing Generation should unlock the network")
+	}
+	if got := network.Identity().Generation; got != 4 {
+		t.Fatalf("unexpected model generation: got %d, want 4", got)
+	}
+}
+
+func TestIncrementGenerationUnlocksModel(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := network.IncrementGeneration(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when identity is missing, got %v", err)
+	}
+
+	network.SetIdentity(&IdentityDTO{ID: "model", Generation: 7})
+	network.LockModel()
+	if err := network.IncrementGeneration(); err != nil {
+		t.Fatal(err)
+	}
+	if network.ModelLocked() {
+		t.Fatal("IncrementGeneration should unlock the network")
+	}
+	if got := network.Identity().Generation; got != 8 {
+		t.Fatalf("unexpected generation: got %d, want 8", got)
+	}
+}
+
+func TestSetIdentityNilClearsIdentityAndUnlocks(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	network.SetIdentity(&IdentityDTO{ID: "model"})
+	network.LockModel()
+
+	network.SetIdentity(nil)
+	if network.Identity() != nil {
+		t.Fatal("identity should be nil after SetIdentity(nil)")
+	}
+	if network.ModelLocked() {
+		t.Fatal("clearing identity should unlock the network")
+	}
+}
+
+func TestLockedNetworkAllowsPredictionButRejectsLearningAndReset(t *testing.T) {
+	builder := NewBuilder(NewShape(2)).
+		AddDenseLayer(2, LinearActivation{}).
+		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
+	network, err := builder.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	network.SetIdentity(&IdentityDTO{ID: "loaded-model"})
+	network.LockModel()
+
+	if _, err := network.Predict(NewVector([]float64{0.1, 0.2})); err != nil {
+		t.Fatalf("prediction should remain available on a locked model: %v", err)
+	}
+	if err := network.Reset(); !errors.Is(err, ErrModelLocked) {
+		t.Fatalf("expected ErrModelLocked from Reset, got %v", err)
+	}
+
+	optimizer, err := NewSGDOptimizer(0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = network.Learn(
+		NewVector([]float64{0.1, 0.2}),
+		optimizer,
+		NewLearningObjective(DefaultOutputHeadID, NewVector([]float64{0, 1})),
+	)
+	if !errors.Is(err, ErrModelLocked) {
+		t.Fatalf("expected ErrModelLocked from Learn, got %v", err)
+	}
+}
+
+func TestModelIdentityRoundTripLocksRestoredNetwork(t *testing.T) {
+	builder := NewBuilder(NewShape(2)).
+		AddDenseLayer(2, LinearActivation{}).
+		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
+	network, err := builder.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	identity := &IdentityDTO{
+		ID:         "letters-model",
+		Name:       "Letters classifier",
+		Version:    "1.2.0",
+		Generation: 5,
+		CreatedAt:  time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
+	}
+	network.SetIdentity(identity)
+
+	model := network.ModelDTO()
+	if model.Identity == nil || model.Identity.ID != identity.ID {
+		t.Fatal("model DTO did not preserve the model identity")
+	}
+
+	restored, err := BuildFromModel(model)
+	if err != nil {
+		t.Fatalf("failed to restore model: %v", err)
+	}
+	if !restored.ModelLocked() {
+		t.Fatal("network restored with an identity should be locked")
+	}
+	got := restored.Identity()
+	if got == nil || got.ID != identity.ID || !got.CreatedAt.Equal(identity.CreatedAt) {
+		t.Fatal("restored model identity does not match the serialized identity")
+	}
+	if err := restored.Reset(); !errors.Is(err, ErrModelLocked) {
+		t.Fatalf("expected restored network Reset to fail with ErrModelLocked, got %v", err)
+	}
+
+	restored.SetIdentity(nil)
+	if restored.ModelLocked() {
+		t.Fatal("clearing restored identity should unlock the network")
+	}
+	if err := restored.Reset(); err != nil {
+		t.Fatalf("Reset should succeed after clearing identity: %v", err)
+	}
 }

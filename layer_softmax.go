@@ -149,7 +149,6 @@ func (l *SoftmaxLayer) OutputShape() Shape {
 }
 
 func (l *SoftmaxLayer) Reset() error {
-	l.ClearTrainingCache()
 	return nil
 }
 

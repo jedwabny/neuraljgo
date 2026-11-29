@@ -107,7 +107,6 @@ func (l *FlattenLayer) OutputShape() Shape {
 }
 
 func (l *FlattenLayer) Reset() error {
-	l.ClearTrainingCache()
 	return nil
 }
 

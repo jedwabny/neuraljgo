@@ -270,7 +270,6 @@ func (l *DenseLayer) OutputShape() Shape {
 }
 
 func (l *DenseLayer) Reset() error {
-	l.ClearTrainingCache()
 	if err := l.initializer.Initialize(l.weights, l.biases); err != nil {
 		return err
 	}

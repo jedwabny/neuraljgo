@@ -99,16 +99,20 @@ func (b *Branch) RemoveChild(child *Branch) error {
 	return fmt.Errorf("%w: branch %q is not a child of %q", ErrInvalidBranch, child.ID, b.ID)
 }
 
-// Reset resets every layer in this branch.
-func (b *Branch) Reset() {
+// Reset reinitializes trainable parameters in every layer in this branch.
+func (b *Branch) Reset() error {
 	if b == nil {
-		return
+		return nil
 	}
-	for _, layer := range b.Layers {
-		if layer != nil {
-			_ = layer.Reset()
+	for layerIndex, layer := range b.Layers {
+		if layer == nil {
+			continue
+		}
+		if err := layer.Reset(); err != nil {
+			return fmt.Errorf("branch %q layer %d reset: %w", b.ID, layerIndex, err)
 		}
 	}
+	return nil
 }
 
 // ClearTrainingCache clears the cache of every layer in this branch without

@@ -5,8 +5,9 @@ import (
 )
 
 type Network struct {
-	signature  string
-	inputShape Shape
+	identity    *IdentityDTO
+	inputShape  Shape
+	modelLocked bool
 
 	// Body is the root branch. Descendants are registered through Children.
 	Body *Branch
@@ -17,7 +18,7 @@ type Network struct {
 
 // NewNetwork creates a network with an empty body branch.
 // Child branches and output heads are optional.
-func NewNetwork(signature string, inputShape Shape) (*Network, error) {
+func NewNetwork(inputShape Shape) (*Network, error) {
 	if inputShape == nil {
 		return nil, fmt.Errorf("%w: network input shape is nil", ErrInvalidInput)
 	}
@@ -27,19 +28,10 @@ func NewNetwork(signature string, inputShape Shape) (*Network, error) {
 
 	body := NewBranch(BodyBranchID)
 	return &Network{
-		signature:   signature,
 		inputShape:  inputShape.Clone(),
 		Body:        body,
 		OutputHeads: make(map[OutputHeadID]*OutputHead),
 	}, nil
-}
-
-// Signature returns the network signature.
-func (n *Network) Signature() string {
-	if n == nil {
-		return ""
-	}
-	return n.signature
 }
 
 // InputShape returns a copy of the network input shape.
@@ -50,18 +42,23 @@ func (n *Network) InputShape() Shape {
 	return n.inputShape.Clone()
 }
 
-// Reset resets all branch layers and output-head transformations.
-// Layer.Reset may also reinitialize trainable parameters.
-func (n *Network) Reset() {
+// Reset reinitializes trainable parameters and clears training caches.
+// It returns ErrModelLocked when the network is locked.
+func (n *Network) Reset() error {
 	if n == nil {
-		return
+		return fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
 	}
+	if n.modelLocked {
+		return ErrModelLocked
+	}
+
+	n.clearTrainingCaches()
 	for _, branch := range n.orderedBranches() {
-		branch.Reset()
+		if err := branch.Reset(); err != nil {
+			return err
+		}
 	}
-	for _, head := range n.OutputHeads {
-		head.Reset()
-	}
+	return nil
 }
 
 func (n *Network) clearTrainingCaches() {
@@ -171,6 +168,9 @@ func (n *Network) forward(input *Tensor, storeTrainingCache bool) (map[OutputHea
 func (n *Network) Learn(input *Tensor, optimizer Optimizer, objectives ...LearningObjective) (*LearningResult, error) {
 	if n == nil {
 		return nil, fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
+	}
+	if n.modelLocked {
+		return nil, ErrModelLocked
 	}
 
 	n.clearTrainingCaches()
@@ -376,9 +376,7 @@ func (n *Network) ModelDTO() *ModelDTO {
 
 	model := &ModelDTO{
 		FormatVersion: ModelFormatVersion,
-		Metadata: &MetadataDTO{
-			Signature: n.signature,
-		},
+		Identity: cloneIdentity(n.identity),
 		Specification: &SpecificationDTO{
 			InputShape:  n.inputShape.Clone(),
 			Branches:    make([]*BranchSpecificationDTO, 0, len(n.orderedBranches())),

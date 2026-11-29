@@ -38,7 +38,7 @@ type Layer interface {
 	// OutputShape returns a copy of the output shape.
 	OutputShape() Shape
 
-	// Reset clears training cache and resets layer parameters.
+	// Reset reinitializes trainable parameters. It does not clear the training cache.
 	Reset() error
 }
 
