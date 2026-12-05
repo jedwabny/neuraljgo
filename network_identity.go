@@ -7,8 +7,8 @@ import (
 
 // LockModel prevents Network methods that modify trainable parameters from running.
 //
-// Direct modifications through exported branch, layer, or output-head references
-// are not protected by this lock.
+// Direct modifications through exported branch and layer references are not
+// protected by this lock.
 func (n *Network) LockModel() {
 	if n != nil {
 		n.modelLocked = true

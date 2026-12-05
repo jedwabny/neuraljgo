@@ -21,7 +21,6 @@ func NewBuilder(inputShape Shape) *Builder {
 }
 
 // Build validates the configured network, initializes its layers and returns it.
-// A network may contain only an empty body branch, with no child branches or output heads.
 func (b *Builder) Build() (*Network, error) {
 	if err := b.validateBuilderState(); err != nil {
 		return nil, err
@@ -29,55 +28,73 @@ func (b *Builder) Build() (*Network, error) {
 	if err := b.network.Validate(); err != nil {
 		return nil, fmt.Errorf("builder: %w", err)
 	}
-
 	if err := b.network.Reset(); err != nil {
 		return nil, fmt.Errorf("builder: network reset: %w", err)
 	}
 	return b.network, nil
 }
 
-// AddDenseLayer appends a Dense layer to the body branch.
+// AddInputBranch creates and registers a branch that receives the Network input.
+func (b *Builder) AddInputBranch(branchID BranchID) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	if err := b.network.AddInputBranch(NewBranch(branchID)); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
+
+// AddSuccessorBranch creates a branch and connects it to the specified predecessor.
+// The current execution engine supports one predecessor per branch.
+func (b *Builder) AddSuccessorBranch(branchID, predecessorID BranchID) *Builder {
+	if !b.isValidBuilderState() {
+		return b
+	}
+	predecessor, ok := b.network.Branch(predecessorID)
+	if !ok {
+		b.setBuilderError(fmt.Errorf("%w: predecessor branch %q does not exist", ErrInvalidBranch, predecessorID))
+		return b
+	}
+	if err := b.network.AddSuccessorBranch(predecessor, NewBranch(branchID)); err != nil {
+		b.setBuilderError(err)
+	}
+	return b
+}
+
+// AddBranch creates a successor branch.
+// Use AddInputBranch to create a branch connected directly to the Network input.
+func (b *Builder) AddBranch(branchID, predecessorID BranchID) *Builder {
+	return b.AddSuccessorBranch(branchID, predecessorID)
+}
+
+// AddDenseLayer appends a Dense layer to the conventional "body" input branch.
+// It creates that input branch when it does not exist.
 func (b *Builder) AddDenseLayer(size int, activation Activation) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-	if len(b.network.Body.Children) != 0 {
-		b.setBuilderError(fmt.Errorf("builder: body layers must be configured before adding child branches"))
+	branch := b.ensureDefaultInputBranch()
+	if branch == nil {
 		return b
 	}
-	if err := b.addDenseLayer(b.network.Body, size, activation); err != nil {
+	if err := b.addDenseLayer(branch, size, activation); err != nil {
 		b.setBuilderError(err)
 	}
 	return b
 }
 
-// AddFlattenLayer appends a Flatten layer to the body branch.
+// AddFlattenLayer appends a Flatten layer to the conventional "body" input branch.
+// It creates that input branch when it does not exist.
 func (b *Builder) AddFlattenLayer() *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
-	if len(b.network.Body.Children) != 0 {
-		b.setBuilderError(fmt.Errorf("builder: body layers must be configured before adding child branches"))
+	branch := b.ensureDefaultInputBranch()
+	if branch == nil {
 		return b
 	}
-	if err := b.addFlattenLayer(b.network.Body); err != nil {
-		b.setBuilderError(err)
-	}
-	return b
-}
-
-// AddBranch creates a branch whose input comes from the specified parent branch.
-// Use BodyBranchID to create a branch directly from the body.
-func (b *Builder) AddBranch(branchID BranchID, parentID BranchID) *Builder {
-	if !b.isValidBuilderState() {
-		return b
-	}
-	parent, ok := b.network.Branch(parentID)
-	if !ok {
-		b.setBuilderError(fmt.Errorf("%w: parent branch %q does not exist", ErrInvalidBranch, parentID))
-		return b
-	}
-	if err := parent.AddChild(NewBranch(branchID)); err != nil {
+	if err := b.addFlattenLayer(branch); err != nil {
 		b.setBuilderError(err)
 	}
 	return b
@@ -116,7 +133,7 @@ func (b *Builder) AddBranchFlattenLayer(branchID BranchID) *Builder {
 }
 
 // AddBranchSoftmaxLayer appends an ordinary Softmax layer to the specified branch.
-// Unlike an output-head transformation, this layer is part of the branch itself.
+// Unlike OutputTransform, this layer participates in learning and backpropagation.
 func (b *Builder) AddBranchSoftmaxLayer(branchID BranchID) *Builder {
 	if !b.isValidBuilderState() {
 		return b
@@ -140,9 +157,8 @@ func (b *Builder) AddBranchSoftmaxLayer(branchID BranchID) *Builder {
 	return b
 }
 
-// AddOutputHead associates an output head with an existing branch and applies its options.
-// A branch can have at most one output head.
-func (b *Builder) AddOutputHead(outputHeadID OutputHeadID, branchID BranchID, options ...OutputHeadOption) *Builder {
+// SetBranchOutputTransform configures the prediction-only output transform of a branch.
+func (b *Builder) SetBranchOutputTransform(branchID BranchID, transform OutputTransform) *Builder {
 	if !b.isValidBuilderState() {
 		return b
 	}
@@ -151,10 +167,24 @@ func (b *Builder) AddOutputHead(outputHeadID OutputHeadID, branchID BranchID, op
 		b.setBuilderError(fmt.Errorf("%w: branch %q does not exist", ErrInvalidBranch, branchID))
 		return b
 	}
-	if err := b.network.AddOutputHead(outputHeadID, branch, options...); err != nil {
-		b.setBuilderError(err)
-	}
+	branch.OutputTransform = transform
 	return b
+}
+
+func (b *Builder) ensureDefaultInputBranch() *Branch {
+	if branch, ok := b.network.Branch(BodyBranchID); ok {
+		return branch
+	}
+	if len(b.network.inputBranches) != 0 {
+		b.setBuilderError(fmt.Errorf("%w: the default body branch does not exist; configure layers on an explicit branch", ErrInvalidBranch))
+		return nil
+	}
+	branch := NewBranch(BodyBranchID)
+	if err := b.network.AddInputBranch(branch); err != nil {
+		b.setBuilderError(err)
+		return nil
+	}
+	return branch
 }
 
 func (b *Builder) addDenseLayer(branch *Branch, size int, activation Activation) error {
@@ -184,8 +214,8 @@ func (b *Builder) branchInputShape(branch *Branch) Shape {
 	if len(branch.Layers) > 0 {
 		return branch.Layers[len(branch.Layers)-1].OutputShape()
 	}
-	if branch.Parent != nil {
-		return b.network.branchOutputShape(branch.Parent)
+	if len(branch.Predecessors()) == 1 {
+		return b.network.branchOutputShape(branch.Predecessors()[0])
 	}
 	return b.network.inputShape.Clone()
 }
@@ -237,47 +267,69 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 		if _, exists := branchesByID[branchSpec.ID]; exists {
 			return nil, fmt.Errorf("%w: duplicate branch ID %q in model", ErrInvalidInput, branchSpec.ID)
 		}
-
-		var branch *Branch
-		if branchSpec.ID == BodyBranchID {
-			branch = network.Body
-		} else {
-			branch = NewBranch(branchSpec.ID)
-		}
-		branchesByID[branchSpec.ID] = branch
-	}
-	if _, exists := branchesByID[BodyBranchID]; !exists {
-		return nil, fmt.Errorf("%w: model does not define the body branch", ErrInvalidInput)
+		branchesByID[branchSpec.ID] = NewBranch(branchSpec.ID)
 	}
 
+	// Connect root branches first. Remaining branches are attached in dependency
+	// order so input specifications need not be serialized in topological order.
+	connected := make(map[BranchID]struct{}, len(spec.Branches))
 	for _, branchSpec := range spec.Branches {
-		if branchSpec.ID == BodyBranchID {
-			if branchSpec.ParentID != nil {
-				return nil, fmt.Errorf("%w: body branch must not have a parent", ErrInvalidInput)
+		if len(branchSpec.PredecessorIDs) == 0 {
+			if err := network.AddInputBranch(branchesByID[branchSpec.ID]); err != nil {
+				return nil, err
 			}
-			continue
+			connected[branchSpec.ID] = struct{}{}
 		}
-		if branchSpec.ParentID == nil {
-			return nil, fmt.Errorf("%w: non-body branch %q has no parent ID", ErrInvalidInput, branchSpec.ID)
+	}
+
+	for len(connected) < len(branchesByID) {
+		progress := false
+		for _, branchSpec := range spec.Branches {
+			if _, exists := connected[branchSpec.ID]; exists {
+				continue
+			}
+			if len(branchSpec.PredecessorIDs) != 1 {
+				// TODO(dag): Multiple predecessor reconstruction requires the
+				// merge operation and execution support, which are not implemented.
+				return nil, fmt.Errorf("%w: branch %q has %d predecessors; multiple-predecessor models are not supported",
+					ErrInvalidBranch, branchSpec.ID, len(branchSpec.PredecessorIDs))
+			}
+			predecessor, exists := branchesByID[branchSpec.PredecessorIDs[0]]
+			if !exists {
+				return nil, fmt.Errorf("%w: predecessor branch %q of branch %q does not exist",
+					ErrInvalidBranch, branchSpec.PredecessorIDs[0], branchSpec.ID)
+			}
+			if _, predecessorConnected := connected[predecessor.ID]; !predecessorConnected {
+				continue
+			}
+			if err := network.AddSuccessorBranch(predecessor, branchesByID[branchSpec.ID]); err != nil {
+				return nil, err
+			}
+			connected[branchSpec.ID] = struct{}{}
+			progress = true
 		}
-		parent, exists := branchesByID[*branchSpec.ParentID]
-		if !exists {
-			return nil, fmt.Errorf("%w: parent branch %q of branch %q does not exist", ErrInvalidInput, *branchSpec.ParentID, branchSpec.ID)
-		}
-		if err := parent.AddChild(branchesByID[branchSpec.ID]); err != nil {
-			return nil, err
+		if !progress {
+			return nil, fmt.Errorf("%w: branch topology contains a cycle or disconnected branches", ErrInvalidNetwork)
 		}
 	}
 
 	for _, branchSpec := range spec.Branches {
 		branch := branchesByID[branchSpec.ID]
+		if branchSpec.OutputTransform != "" {
+			transform, err := NewOutputTransformByTypeID(branchSpec.OutputTransform)
+			if err != nil {
+				return nil, err
+			}
+			branch.OutputTransform = transform
+		}
 
 		branchParams, exists := params.Branches[branchSpec.ID]
 		if !exists {
 			return nil, fmt.Errorf("%w: parameters for branch %q are missing", ErrInvalidInput, branchSpec.ID)
 		}
 		if len(branchSpec.Layers) != len(branchParams) {
-			return nil, fmt.Errorf("%w: layer specification and parameter counts differ for branch %q", ErrInvalidInput, branchSpec.ID)
+			return nil, fmt.Errorf("%w: layer specification and parameter counts differ for branch %q",
+				ErrInvalidInput, branchSpec.ID)
 		}
 		for layerIndex, layerSpec := range branchSpec.Layers {
 			layer, err := buildLayerFromDTO(layerSpec, branchParams[layerIndex])
@@ -285,35 +337,6 @@ func BuildFromModel(modelDTO *ModelDTO) (*Network, error) {
 				return nil, fmt.Errorf("builder: branch %q layer %d: %w", branchSpec.ID, layerIndex, err)
 			}
 			branch.Layers = append(branch.Layers, layer)
-		}
-	}
-
-	for outputHeadID, headSpec := range spec.OutputHeads {
-		if headSpec == nil {
-			return nil, fmt.Errorf("%w: output head %q has no specification", ErrInvalidInput, outputHeadID)
-		}
-		branch, exists := branchesByID[headSpec.BranchID]
-		if !exists {
-			return nil, fmt.Errorf("%w: output head %q references unknown branch %q", ErrInvalidInput, outputHeadID, headSpec.BranchID)
-		}
-
-		options := []OutputHeadOption{WithLossWeight(headSpec.LossWeight)}
-		if headSpec.LossTypeID != "" {
-			loss, err := NewLossByTypeID(headSpec.LossTypeID)
-			if err != nil {
-				return nil, err
-			}
-			options = append(options, WithLoss(loss))
-		}
-		if headSpec.Transformation != "" {
-			transformation, err := NewTransformationByTypeID(headSpec.Transformation)
-			if err != nil {
-				return nil, err
-			}
-			options = append(options, WithTransformation(transformation))
-		}
-		if err := network.AddOutputHead(outputHeadID, branch, options...); err != nil {
-			return nil, err
 		}
 	}
 

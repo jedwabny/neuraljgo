@@ -12,9 +12,6 @@ var (
 	// ErrInvalidBranch means that a branch or its relationship to the network is invalid.
 	ErrInvalidBranch = errors.New("neuraljgo: invalid branch")
 
-	// ErrInvalidOutputHead means that an output head or its relationship to the network is invalid.
-	ErrInvalidOutputHead = errors.New("neuraljgo: invalid output head")
-
 	// ErrModelLocked means that an operation would modify trainable parameters of a locked network.
 	ErrModelLocked = errors.New("neuraljgo: model is locked")
 )

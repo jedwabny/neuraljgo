@@ -26,26 +26,23 @@ type IdentityDTO struct {
 }
 
 type SpecificationDTO struct {
-	InputShape  Shape                                         `json:"input_shape"`
-	Branches    []*BranchSpecificationDTO                     `json:"branches"`
-	OutputHeads map[OutputHeadID]*OutputHeadSpecificationDTO `json:"output_heads"`
+	InputShape Shape                    `json:"input_shape"`
+	Branches   []*BranchSpecificationDTO `json:"branches"`
 }
 
 type ParametersDTO struct {
 	Branches map[BranchID][]*LayerParametersDTO `json:"branches"`
 }
 
+// BranchSpecificationDTO describes one branch and the branches that provide
+// its inputs. Multiple predecessors can be serialized for future DAG support,
+// but the current execution engine requires exactly one predecessor for
+// non-input branches.
 type BranchSpecificationDTO struct {
-	ID       BranchID                 `json:"id"`
-	ParentID *BranchID                `json:"parent_id,omitempty"`
-	Layers   []*LayerSpecificationDTO `json:"layers"`
-}
-
-type OutputHeadSpecificationDTO struct {
-	BranchID       BranchID             `json:"branch_id"`
-	LossTypeID     LossTypeID           `json:"loss_type_id,omitempty"`
-	LossWeight     float64              `json:"loss_weight"`
-	Transformation TransformationTypeID `json:"transformation,omitempty"`
+	ID              BranchID                 `json:"id"`
+	PredecessorIDs  []BranchID               `json:"predecessor_ids,omitempty"`
+	OutputTransform OutputTransformTypeID    `json:"output_transform,omitempty"`
+	Layers          []*LayerSpecificationDTO `json:"layers"`
 }
 
 type LayerSpecificationDTO struct {

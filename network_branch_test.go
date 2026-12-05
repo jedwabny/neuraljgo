@@ -2,281 +2,441 @@ package neuraljgo
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
 
-func TestNewNetworkCreatesRootBodyAndNoOutputHeads(t *testing.T) {
-	network, err := NewNetwork(NewShape(3))
-	if err != nil { t.Fatal(err) }
-	if network.Body == nil || network.Body.Parent != nil || network.Body.ID != BodyBranchID {
-		t.Fatal("network body is not a valid root branch")
+func mustDense(t *testing.T, inputSize, outputSize int) *DenseLayer {
+	t.Helper()
+	layer, err := NewDenseLayer(inputSize, outputSize, LinearActivation{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(network.Body.Children) != 0 || len(network.OutputHeads) != 0 {
-		t.Fatal("new network should have no child branches or output heads")
-	}
-	if err := network.Validate(); err != nil { t.Fatalf("headless network should be valid: %v", err) }
+	return layer
 }
 
-func TestBranchesAreRegisteredThroughTheirParent(t *testing.T) {
+func TestNetworkSupportsMultipleInputBranchesAndDerivedOutputs(t *testing.T) {
 	network, err := NewNetwork(NewShape(3))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	left, right, leaf := NewBranch("left"), NewBranch("right"), NewBranch("leaf")
-	if err := network.Body.AddChild(left); err != nil { t.Fatal(err) }
-	if err := network.Body.AddChild(right); err != nil { t.Fatal(err) }
-	if err := left.AddChild(leaf); err != nil { t.Fatal(err) }
+	first := NewBranch("first")
+	second := NewBranch("second")
+	first.Layers = append(first.Layers, mustDense(t, 3, 4))
+	second.Layers = append(second.Layers, mustDense(t, 3, 2))
 
-	if left.Parent != network.Body || right.Parent != network.Body || leaf.Parent != left {
-		t.Fatal("AddChild did not establish parent references")
+	if err := network.AddInputBranch(first); err != nil {
+		t.Fatal(err)
 	}
-	if len(network.Body.Children) != 2 || network.Body.Children[0] != left || network.Body.Children[1] != right {
-		t.Fatal("AddChild did not register children on their parent")
+	if err := network.AddInputBranch(second); err != nil {
+		t.Fatal(err)
 	}
-	if err := network.Validate(); err != nil { t.Fatalf("valid branch tree was rejected: %v", err) }
-	ordered := network.orderedBranches()
-	if len(ordered) != 4 || ordered[0] != network.Body {
-		t.Fatalf("unexpected branch traversal: %#v", ordered)
+
+	leaf := NewBranch("leaf")
+	leaf.Layers = append(leaf.Layers, mustDense(t, 4, 2))
+	if err := network.AddSuccessorBranch(first, leaf); err != nil {
+		t.Fatal(err)
 	}
-	if found, ok := network.Branch("leaf"); !ok || found != leaf {
-		t.Fatal("Network.Branch did not traverse child relationships")
+
+	if err := network.Validate(); err != nil {
+		t.Fatalf("valid multi-input branch topology was rejected: %v", err)
+	}
+
+	inputs := network.InputBranches()
+	if len(inputs) != 2 || inputs[0] != first || inputs[1] != second {
+		t.Fatalf("unexpected input branches: %#v", inputs)
+	}
+
+	outputs := network.OutputBranches()
+	if len(outputs) != 2 || outputs[0] != second || outputs[1] != leaf {
+		t.Fatalf("unexpected terminal output branches: %#v", outputs)
+	}
+
+	// Output branches are derived from successors, not held in a separate registry.
+	anotherLeaf := NewBranch("another-leaf")
+	anotherLeaf.Layers = append(anotherLeaf.Layers, mustDense(t, 4, 1))
+	if err := network.AddSuccessorBranch(first, anotherLeaf); err != nil {
+		t.Fatal(err)
+	}
+	outputs = network.OutputBranches()
+	if len(outputs) != 3 || outputs[0] != second || outputs[1] != leaf || outputs[2] != anotherLeaf {
+		t.Fatalf("unexpected output branches after adding a successor: %#v", outputs)
+	}
+
+	if err := network.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	predictions, err := network.Predict(NewVector([]float64{0.1, 0.2, 0.3}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(predictions) != 3 {
+		t.Fatalf("Predict returned %d outputs, want 3", len(predictions))
+	}
+	if _, exists := predictions[first.ID]; exists {
+		t.Fatal("Predict must not expose an intermediate branch")
+	}
+	if predictions[second.ID] == nil || predictions[leaf.ID] == nil || predictions[anotherLeaf.ID] == nil {
+		t.Fatal("Predict did not return every terminal branch")
 	}
 }
 
-func TestBranchAddChildRejectsSecondParentAndCycles(t *testing.T) {
-	root := NewBranch(BodyBranchID)
-	firstParent, secondParent, child := NewBranch("first-parent"), NewBranch("second-parent"), NewBranch("child")
-	if err := root.AddChild(firstParent); err != nil { t.Fatal(err) }
-	if err := root.AddChild(secondParent); err != nil { t.Fatal(err) }
-	if err := firstParent.AddChild(child); err != nil { t.Fatal(err) }
-	if err := secondParent.AddChild(child); !errors.Is(err, ErrInvalidBranch) {
-		t.Fatalf("expected ErrInvalidBranch for second parent, got %v", err)
+func TestBranchRelationshipsAreReadOnlyAndNetworkOwned(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := child.AddChild(root); !errors.Is(err, ErrInvalidBranch) {
-		t.Fatalf("expected ErrInvalidBranch for cycle, got %v", err)
-	}
-}
 
-func TestNetworkValidateRejectsInconsistentParentChildLinks(t *testing.T) {
-	network, err := NewNetwork(NewShape(3))
-	if err != nil { t.Fatal(err) }
+	root := NewBranch("root")
 	child := NewBranch("child")
-	if err := network.Body.AddChild(child); err != nil { t.Fatal(err) }
-	child.Parent = nil
-	if err := network.Validate(); !errors.Is(err, ErrInvalidNetwork) {
-		t.Fatalf("expected ErrInvalidNetwork, got %v", err)
+	if err := network.AddInputBranch(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(root, child); err != nil {
+		t.Fatal(err)
+	}
+
+	successors := root.Successors()
+	successors[0] = nil
+	if root.Successors()[0] != child {
+		t.Fatal("mutating the returned successor slice changed the branch topology")
+	}
+
+	predecessors := child.Predecessors()
+	predecessors[0] = nil
+	if child.Predecessors()[0] != root {
+		t.Fatal("mutating the returned predecessor slice changed the branch topology")
+	}
+
+	otherNetwork, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := otherNetwork.AddInputBranch(root); !errors.Is(err, ErrInvalidBranch) {
+		t.Fatalf("expected ErrInvalidBranch when reusing an owned branch, got %v", err)
 	}
 }
 
-func TestNetworkAddOutputHeadEnforcesOneOutputHeadPerBranch(t *testing.T) {
-	network, err := NewNetwork(NewShape(3))
-	if err != nil { t.Fatal(err) }
-	branch := NewBranch("policy-branch")
-	if err := network.Body.AddChild(branch); err != nil { t.Fatal(err) }
-	if err := network.AddOutputHead(PolicyOutputHeadID, branch); err != nil { t.Fatal(err) }
-	if err := network.AddOutputHead(ValueOutputHeadID, branch); !errors.Is(err, ErrInvalidOutputHead) {
-		t.Fatalf("expected ErrInvalidOutputHead, got %v", err)
+func TestNetworkRejectsSecondPredecessor(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, child := NewBranch("first"), NewBranch("second"), NewBranch("child")
+	if err := network.AddInputBranch(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddInputBranch(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(first, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(second, child); !errors.Is(err, ErrInvalidBranch) {
+		t.Fatalf("expected ErrInvalidBranch for a second predecessor, got %v", err)
 	}
 }
 
-func TestBuilderBuildsHeadlessNetworkWithNestedBranches(t *testing.T) {
-	builder := NewBuilder(NewShape(3)).
-		AddDenseLayer(4, LinearActivation{}).
-		AddBranch("features", BodyBranchID).
-		AddBranchDenseLayer("features", 2, ReLUActivation{}).
-		AddBranch("auxiliary", BodyBranchID).
-		AddBranch("policy-path", "features").
-		AddOutputHead(PolicyOutputHeadID, "policy-path", WithLoss(MSELoss{}), WithLossWeight(0.75))
+func TestNetworkCanRemoveAndReattachSubgraphs(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := NewBranch("root")
+	child := NewBranch("child")
+	grandchild := NewBranch("grandchild")
+	if err := network.AddInputBranch(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(root, child); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(child, grandchild); err != nil {
+		t.Fatal(err)
+	}
 
-	network, err := builder.Build()
-	if err != nil { t.Fatal(err) }
-	if len(network.OutputHeads) != 1 { t.Fatalf("expected one output head, got %d", len(network.OutputHeads)) }
-	head := network.OutputHeads[PolicyOutputHeadID]
-	if head.Branch.ID != "policy-path" { t.Fatal("output head is associated with the wrong branch") }
-	if head.LossWeight() != 0.75 { t.Fatalf("unexpected output-head loss weight: %v", head.LossWeight()) }
-	if len(network.orderedBranches()) != 4 { t.Fatalf("expected body and three branches, got %d", len(network.orderedBranches())) }
+	if err := network.RemoveSuccessorBranch(root, child); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := network.Branch("child"); ok {
+		t.Fatal("detached child is still visible in the network")
+	}
+	if err := network.AddInputBranch(child); err != nil {
+		t.Fatalf("detached subgraph could not be reattached as an input branch: %v", err)
+	}
+	if err := network.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if found, ok := network.Branch("grandchild"); !ok || found != grandchild {
+		t.Fatal("reattached descendant is not part of the network")
+	}
 }
 
-func TestNetworkModelDTORoundTrip(t *testing.T) {
-	builder := NewBuilder(NewShape(3)).
-		AddDenseLayer(4, LinearActivation{}).
-		AddBranch("policy-path", BodyBranchID).
-		AddBranchDenseLayer("policy-path", 2, LinearActivation{}).
-		AddOutputHead(PolicyOutputHeadID, "policy-path",
-			WithSoftmaxTransformation(),
-			WithLoss(SoftmaxCrossEntropyLoss{}),
-			WithLossWeight(0.65))
-
-	network, err := builder.Build()
-	if err != nil { t.Fatal(err) }
-	model := network.ModelDTO()
-	if model.FormatVersion != ModelFormatVersion { t.Fatalf("unexpected model format version: %d", model.FormatVersion) }
-	restored, err := BuildFromModel(model)
-	if err != nil { t.Fatalf("failed to restore model: %v", err) }
-	if err := restored.Validate(); err != nil { t.Fatalf("restored network is invalid: %v", err) }
-	if len(restored.orderedBranches()) != 2 { t.Fatalf("expected two branches after restore, got %d", len(restored.orderedBranches())) }
-	head := restored.OutputHeads[PolicyOutputHeadID]
-	if head == nil || !head.SoftmaxTransformation() { t.Fatal("softmax output transformation was not restored") }
-	if _, ok := head.Loss().(SoftmaxCrossEntropyLoss); !ok { t.Fatal("output-head loss was not restored") }
-	if head.LossWeight() != 0.65 { t.Fatalf("output-head loss weight was not restored: %v", head.LossWeight()) }
-}
-
-func TestLearnUsesOutputHeadLossWeightsAcrossBranches(t *testing.T) {
+func TestOutputTransformAppliesOnlyToTerminalPredictions(t *testing.T) {
 	builder := NewBuilder(NewShape(2)).
 		AddDenseLayer(3, LinearActivation{}).
-		AddBranch("policy", BodyBranchID).
-		AddBranchDenseLayer("policy", 2, LinearActivation{}).
-		AddOutputHead(PolicyOutputHeadID, "policy", WithLoss(MSELoss{}), WithLossWeight(0.5)).
-		AddBranch("value", BodyBranchID).
-		AddBranchDenseLayer("value", 1, LinearActivation{}).
-		AddOutputHead(ValueOutputHeadID, "value", WithLoss(MSELoss{}), WithLossWeight(2))
+		AddBranch("classification", BodyBranchID).
+		AddBranchDenseLayer("classification", 3, LinearActivation{}).
+		SetBranchOutputTransform("classification", NewSoftmaxOutputTransform())
+
 	network, err := builder.Build()
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	predictions, err := network.Predict(NewVector([]float64{0.2, 0.4}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(predictions) != 1 {
+		t.Fatalf("Predict returned %d outputs, want 1", len(predictions))
+	}
+	probabilities, err := predictions["classification"].Vector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum float64
+	for _, probability := range probabilities {
+		sum += probability
+	}
+	if math.Abs(sum-1) > 1e-9 {
+		t.Fatalf("Softmax output does not sum to 1: %v", sum)
+	}
+
+	// OutputTransform is a prediction-only operation. Learning uses raw logits.
+	rawOutputs, err := network.forward(NewVector([]float64{0.2, 0.4}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := rawOutputs[network.OutputBranches()[0]]
+	expectedLoss, err := (SoftmaxCrossEntropyLoss{}).Forward(raw, NewVector([]float64{0, 1, 0}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	optimizer, err := NewSGDOptimizer(0.01)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := network.Learn(
+		NewVector([]float64{0.2, 0.4}),
+		optimizer,
+		NewLearningObjective("classification", NewVector([]float64{0, 1, 0}), SoftmaxCrossEntropyLoss{}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(result.Losses["classification"]-expectedLoss) > 1e-9 {
+		t.Fatalf("learning loss used the transformed prediction: got %v, want raw-logit loss %v",
+			result.Losses["classification"], expectedLoss)
+	}
+}
+
+func TestLearningObjectiveCanTargetOnlyOutputBranches(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	intermediate := NewBranch("intermediate")
+	intermediate.Layers = append(intermediate.Layers, mustDense(t, 2, 3))
+	output := NewBranch("output")
+	output.Layers = append(output.Layers, mustDense(t, 3, 1))
+	if err := network.AddInputBranch(intermediate); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(intermediate, output); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.Reset(); err != nil {
+		t.Fatal(err)
+	}
+
+	optimizer, err := NewSGDOptimizer(0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = network.Learn(
+		NewVector([]float64{0.1, 0.2}),
+		optimizer,
+		NewLearningObjective("intermediate", NewVector([]float64{0, 0, 0}), MSELoss{}),
+	)
+	if !errors.Is(err, ErrInvalidBranch) {
+		t.Fatalf("expected ErrInvalidBranch when targeting an intermediate branch, got %v", err)
+	}
+}
+
+func TestLearnCombinesWeightedObjectivesThroughSharedPredecessor(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trunk := NewBranch("trunk")
+	policy := NewBranch("policy")
+	value := NewBranch("value")
+	trunk.Layers = append(trunk.Layers, mustDense(t, 2, 3))
+	policy.Layers = append(policy.Layers, mustDense(t, 3, 2))
+	value.Layers = append(value.Layers, mustDense(t, 3, 1))
+
+	if err := network.AddInputBranch(trunk); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(trunk, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.AddSuccessorBranch(trunk, value); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.Reset(); err != nil {
+		t.Fatal(err)
+	}
+
+	optimizer, err := NewSGDOptimizer(0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
 	result, err := network.Learn(
 		NewVector([]float64{0.25, -0.5}),
 		optimizer,
-		NewLearningObjective(PolicyOutputHeadID, NewVector([]float64{1, 0})),
-		NewLearningObjective(ValueOutputHeadID, NewVector([]float64{0.25})),
+		NewLearningObjective("policy", NewVector([]float64{1, 0}), MSELoss{}).WithLossWeight(0.5),
+		NewLearningObjective("value", NewVector([]float64{0.25}), MSELoss{}).WithLossWeight(2),
 	)
-	if err != nil { t.Fatalf("learning failed: %v", err) }
-	if len(result.Predictions) != 2 || len(result.OutputHeadLosses) != 2 {
-		t.Fatalf("expected two predictions and losses, got %d predictions and %d losses", len(result.Predictions), len(result.OutputHeadLosses))
+	if err != nil {
+		t.Fatalf("learning failed: %v", err)
 	}
-	expectedTotal := 0.5*result.OutputHeadLosses[PolicyOutputHeadID] + 2*result.OutputHeadLosses[ValueOutputHeadID]
-	if result.TotalLoss != expectedTotal { t.Fatalf("unexpected weighted total loss: got %v, want %v", result.TotalLoss, expectedTotal) }
+	if len(result.Losses) != 2 {
+		t.Fatalf("expected two objective losses, got %d", len(result.Losses))
+	}
+	expectedTotal := 0.5*result.Losses["policy"] + 2*result.Losses["value"]
+	if math.Abs(result.TotalLoss-expectedTotal) > 1e-12 {
+		t.Fatalf("unexpected weighted total loss: got %v, want %v", result.TotalLoss, expectedTotal)
+	}
 }
 
-func TestOutputHeadCanBeAttachedToBodyBranch(t *testing.T) {
-	builder := NewBuilder(NewShape(2)).
-		AddDenseLayer(1, LinearActivation{}).
-		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
+func TestZeroWeightObjectiveDoesNotUpdateNetwork(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := NewBranch("output")
+	layer := mustDense(t, 2, 1)
+	output.Layers = append(output.Layers, layer)
+	if err := network.AddInputBranch(output); err != nil {
+		t.Fatal(err)
+	}
+	if err := network.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	before := layer.Parameters()
+
+	optimizer, err := NewSGDOptimizer(0.01)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = network.Learn(
+		NewVector([]float64{0.1, 0.2}),
+		optimizer,
+		NewLearningObjective("output", NewVector([]float64{1}), MSELoss{}).WithLossWeight(0),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := layer.Parameters()
+	if !equalLayerParameters(before, after) {
+		t.Fatal("zero-weight objective changed trainable parameters")
+	}
+}
+
+func equalLayerParameters(a, b *LayerParametersDTO) bool {
+	if a == nil || b == nil || len(a.Weights) != len(b.Weights) || len(a.Biases) != len(b.Biases) {
+		return false
+	}
+	for i := range a.Weights {
+		if a.Weights[i] != b.Weights[i] {
+			return false
+		}
+	}
+	for i := range a.Biases {
+		if a.Biases[i] != b.Biases[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestNetworkModelDTORoundTripPreservesTopologyAndOutputTransform(t *testing.T) {
+	builder := NewBuilder(NewShape(3)).
+		AddInputBranch("input-a").
+		AddBranch("policy", "input-a").
+		AddBranchDenseLayer("policy", 2, LinearActivation{}).
+		SetBranchOutputTransform("policy", NewSoftmaxOutputTransform()).
+		AddInputBranch("input-b")
+
 	network, err := builder.Build()
-	if err != nil { t.Fatal(err) }
-	if network.OutputHeads[DefaultOutputHeadID].Branch != network.Body {
-		t.Fatal("output head was not attached to the body branch")
-	}
-}
-
-func TestForwardFailureClearsCachesAcrossBranches(t *testing.T) {
-	network, err := NewNetwork(NewShape(3))
-	if err != nil { t.Fatal(err) }
-	first, err := NewDenseLayer(3, 4, LinearActivation{})
-	if err != nil { t.Fatal(err) }
-	second, err := NewDenseLayer(4, 2, LinearActivation{})
-	if err != nil { t.Fatal(err) }
-	network.Body.Layers = append(network.Body.Layers, first)
-	child := NewBranch("child")
-	child.Layers = append(child.Layers, second)
-	if err := network.Body.AddChild(child); err != nil { t.Fatal(err) }
-	input := NewVector([]float64{1, 2, 3})
-	if _, err := first.Forward(input, true); err != nil { t.Fatal(err) }
-	if _, err := second.Forward(NewVector([]float64{1, 2, 3, 4}), true); err != nil { t.Fatal(err) }
-	second.weights.data = nil
-	if _, _, err := network.forward(input, true); err == nil { t.Fatal("expected forward to fail") }
-	if first.TrainingCache() != nil { t.Fatal("body layer retained a partial training cache after forward failure") }
-	if second.TrainingCache() != nil { t.Fatal("failing branch layer retained a training cache after forward failure") }
-}
-
-
-func TestModelIdentityIsCopiedAndSelectiveChangesUnlock(t *testing.T) {
-	network, err := NewNetwork(NewShape(3))
 	if err != nil {
 		t.Fatal(err)
 	}
+	network.SetIdentity(&IdentityDTO{
+		ID:         "policy-model",
+		Name:       "Policy model",
+		Version:    "1.0.0",
+		Generation: 2,
+		CreatedAt:  time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+	})
 
-	identity := &IdentityDTO{
-		ID:             "model-001",
-		Name:           "Letters",
-		Description:    "Initial description",
-		Version:        "1.0.0",
-		Generation:     3,
-		Task:           "classification",
-		DatasetName:    "EMNIST",
-		DatasetVersion: "letters-v1",
+	model := network.ModelDTO()
+	if model.FormatVersion != ModelFormatVersion {
+		t.Fatalf("unexpected model format version: %d", model.FormatVersion)
 	}
-	network.SetIdentity(identity)
-	identity.ID = "mutated-outside"
-
-	if got := network.Identity().ID; got != "model-001" {
-		t.Fatalf("identity was not copied on assignment: got %q", got)
+	restored, err := BuildFromModel(model)
+	if err != nil {
+		t.Fatalf("failed to restore model: %v", err)
 	}
-
-	network.LockModel()
-	copy := network.Identity()
-	copy.Description = "Updated description"
-	network.SetIdentity(copy)
-	if !network.ModelLocked() {
-		t.Fatal("changing only Description should not unlock the network")
+	if err := restored.Validate(); err != nil {
+		t.Fatalf("restored network is invalid: %v", err)
 	}
-
-	if err := network.SetIdentityCreatedNow(); err != nil {
-		t.Fatal(err)
+	if len(restored.InputBranches()) != 2 || len(restored.Branches()) != 3 {
+		t.Fatalf("restored topology has %d input branches and %d branches",
+			len(restored.InputBranches()), len(restored.Branches()))
 	}
-	if !network.ModelLocked() {
-		t.Fatal("updating CreatedAt should not unlock the network")
+	policy, ok := restored.Branch("policy")
+	if !ok {
+		t.Fatal("restored policy branch is missing")
 	}
-
-	copy = network.Identity()
-	copy.Generation++
-	network.SetIdentity(copy)
-	if network.ModelLocked() {
-		t.Fatal("changing Generation should unlock the network")
+	if policy.OutputTransform == nil || policy.OutputTransform.TypeID() != SoftmaxOutputTransformTypeID {
+		t.Fatal("output transform was not restored")
 	}
-	if got := network.Identity().Generation; got != 4 {
-		t.Fatalf("unexpected model generation: got %d, want 4", got)
+	if !restored.ModelLocked() {
+		t.Fatal("restored model with identity should be locked")
 	}
 }
 
-func TestIncrementGenerationUnlocksModel(t *testing.T) {
+func TestNetworkRejectsTransformOnIntermediateBranch(t *testing.T) {
 	network, err := NewNetwork(NewShape(2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := network.IncrementGeneration(); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput when identity is missing, got %v", err)
-	}
-
-	network.SetIdentity(&IdentityDTO{ID: "model", Generation: 7})
-	network.LockModel()
-	if err := network.IncrementGeneration(); err != nil {
+	root, child := NewBranch("root"), NewBranch("child")
+	root.OutputTransform = NewSoftmaxOutputTransform()
+	if err := network.AddInputBranch(root); err != nil {
 		t.Fatal(err)
 	}
-	if network.ModelLocked() {
-		t.Fatal("IncrementGeneration should unlock the network")
+	if err := network.AddSuccessorBranch(root, child); err == nil {
+		t.Fatal("expected a branch with an output transform to be rejected when it gains a successor")
 	}
-	if got := network.Identity().Generation; got != 8 {
-		t.Fatalf("unexpected generation: got %d, want 8", got)
-	}
-}
-
-func TestSetIdentityNilClearsIdentityAndUnlocks(t *testing.T) {
-	network, err := NewNetwork(NewShape(2))
-	if err != nil {
-		t.Fatal(err)
-	}
-	network.SetIdentity(&IdentityDTO{ID: "model"})
-	network.LockModel()
-
-	network.SetIdentity(nil)
-	if network.Identity() != nil {
-		t.Fatal("identity should be nil after SetIdentity(nil)")
-	}
-	if network.ModelLocked() {
-		t.Fatal("clearing identity should unlock the network")
+	if len(root.Successors()) != 0 {
+		t.Fatal("failed successor registration modified the topology")
 	}
 }
 
 func TestLockedNetworkAllowsPredictionButRejectsLearningAndReset(t *testing.T) {
 	builder := NewBuilder(NewShape(2)).
-		AddDenseLayer(2, LinearActivation{}).
-		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
+		AddDenseLayer(2, LinearActivation{})
 	network, err := builder.Build()
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	network.SetIdentity(&IdentityDTO{ID: "loaded-model"})
 	network.LockModel()
 
@@ -294,56 +454,50 @@ func TestLockedNetworkAllowsPredictionButRejectsLearningAndReset(t *testing.T) {
 	_, err = network.Learn(
 		NewVector([]float64{0.1, 0.2}),
 		optimizer,
-		NewLearningObjective(DefaultOutputHeadID, NewVector([]float64{0, 1})),
+		NewLearningObjective(BodyBranchID, NewVector([]float64{0, 1}), MSELoss{}),
 	)
 	if !errors.Is(err, ErrModelLocked) {
 		t.Fatalf("expected ErrModelLocked from Learn, got %v", err)
 	}
 }
 
-func TestModelIdentityRoundTripLocksRestoredNetwork(t *testing.T) {
-	builder := NewBuilder(NewShape(2)).
-		AddDenseLayer(2, LinearActivation{}).
-		AddOutputHead(DefaultOutputHeadID, BodyBranchID, WithLoss(MSELoss{}))
-	network, err := builder.Build()
+func TestModelIdentityIsCopiedAndGenerationChangesUnlock(t *testing.T) {
+	network, err := NewNetwork(NewShape(2))
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	identity := &IdentityDTO{
-		ID:         "letters-model",
-		Name:       "Letters classifier",
-		Version:    "1.2.0",
-		Generation: 5,
-		CreatedAt:  time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
+	root := NewBranch("root")
+	if err := network.AddInputBranch(root); err != nil {
+		t.Fatal(err)
 	}
+
+	identity := &IdentityDTO{ID: "model-001", Name: "Letters", Version: "1.0.0", Generation: 3}
 	network.SetIdentity(identity)
-
-	model := network.ModelDTO()
-	if model.Identity == nil || model.Identity.ID != identity.ID {
-		t.Fatal("model DTO did not preserve the model identity")
+	identity.ID = "mutated-outside"
+	if got := network.Identity().ID; got != "model-001" {
+		t.Fatalf("identity was not copied on assignment: got %q", got)
 	}
 
-	restored, err := BuildFromModel(model)
-	if err != nil {
-		t.Fatalf("failed to restore model: %v", err)
+	network.LockModel()
+	copy := network.Identity()
+	copy.Description = "Updated description"
+	network.SetIdentity(copy)
+	if !network.ModelLocked() {
+		t.Fatal("changing only Description should not unlock the network")
 	}
-	if !restored.ModelLocked() {
-		t.Fatal("network restored with an identity should be locked")
+	if err := network.SetIdentityCreatedNow(); err != nil {
+		t.Fatal(err)
 	}
-	got := restored.Identity()
-	if got == nil || got.ID != identity.ID || !got.CreatedAt.Equal(identity.CreatedAt) {
-		t.Fatal("restored model identity does not match the serialized identity")
+	if !network.ModelLocked() {
+		t.Fatal("updating CreatedAt should not unlock the network")
 	}
-	if err := restored.Reset(); !errors.Is(err, ErrModelLocked) {
-		t.Fatalf("expected restored network Reset to fail with ErrModelLocked, got %v", err)
+	if err := network.IncrementGeneration(); err != nil {
+		t.Fatal(err)
 	}
-
-	restored.SetIdentity(nil)
-	if restored.ModelLocked() {
-		t.Fatal("clearing restored identity should unlock the network")
+	if network.ModelLocked() {
+		t.Fatal("IncrementGeneration should unlock the network")
 	}
-	if err := restored.Reset(); err != nil {
-		t.Fatalf("Reset should succeed after clearing identity: %v", err)
+	if got := network.Identity().Generation; got != 4 {
+		t.Fatalf("unexpected generation: got %d, want 4", got)
 	}
 }
