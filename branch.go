@@ -32,8 +32,8 @@ type Branch struct {
 	// This field must be set and checked by Network.
 	registered bool
 
-	// outputTransformation converts the raw branch output into its prediction.
-	// It is applied only when the branch is a network output.
+	// outputTransformation post-processes the raw output of branch to produce its prediction.
+	// It should be applied only when the branch is a network output (i.e. terminal branch).
 	// It does not participate in backpropagation.
 	//
 	// Use an ordinary Layer when the operation must be part of the branch
