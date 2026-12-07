@@ -1,0 +1,152 @@
+package neuraljgo
+
+import (
+	"fmt"
+	"slices"
+)
+
+// BranchID uniquely identifies a branch within a Network.
+type BranchID string
+
+// BodyBranchID is a conventional identifier for a branch that serves
+// as the network input branch or is the only branch in a model.
+// It has no special meaning to Network, which treats all branches uniformly.
+const BodyBranchID BranchID = "body"
+
+// Branch is a sequential processing path within a Network.
+// It receives input from its predecessor or directly from the network input
+// when it is a root branch. Its successors consume the branch output.
+type Branch struct {
+	id BranchID
+
+	// Topology relationships. Managed exclusively by the Network API
+	// to maintain consistency between predecessors and successors.
+	predecessor *Branch
+	successors  []*Branch
+
+	// The sequential processing layers of the branch.
+	layers []Layer
+
+	// Indicates whether the branch has been registered within a Network.
+	// Registered branches cannot be structurally modified.
+	// This field must be set and checked by Network.
+	registered bool
+
+	// outputTransformation converts the raw branch output into its prediction.
+	// It is applied only when the branch is a network output.
+	// It does not participate in backpropagation.
+	//
+	// Use an ordinary Layer when the operation must be part of the branch
+	// sequential computation and participate in backpropagation.
+	outputTransformation Transformation
+}
+
+// NewBranch creates a detached branch with the given ID and options.
+// Add layers and register the branch with a Network to include it in the network topology.
+func NewBranch(id BranchID, options ...BranchOption) *Branch {
+	branch := &Branch{
+		id:         id,
+		successors: make([]*Branch, 0, 1),
+		layers:     make([]Layer, 0, 5),
+	}
+
+	for _, option := range options {
+		option(branch)
+	}
+
+	return branch
+}
+
+// BranchOption configures a branch during construction.
+type BranchOption func(*Branch)
+
+// WithOutputTransformation configures the output transformation applied to the branch.
+func WithOutputTransformation(transformation Transformation) BranchOption {
+	return func(b *Branch) {
+		b.outputTransformation = transformation
+	}
+}
+
+// WithSoftmaxOutputTransformation configures a Softmax transformation for the branch output.
+func WithSoftmaxOutputTransformation() BranchOption {
+	return func(b *Branch) {
+		b.outputTransformation = SoftmaxTransformation{}
+	}
+}
+
+// SoftmaxTransformation reports whether this Branch uses a Softmax output transformation.
+func (b *Branch) SoftmaxOutputTransformation() bool {
+	switch b.outputTransformation.(type) {
+	case SoftmaxTransformation, *SoftmaxTransformation:
+		return true
+	default:
+		return false
+	}
+}
+
+// ID returns the unique identifier of the branch.
+func (b *Branch) ID() BranchID {
+	return b.id
+}
+
+// Predecessor returns the predecessor branch.
+// It returns nil if the branch is the root of the network topology.
+func (b *Branch) Predecessor() *Branch {
+	return b.predecessor
+}
+
+// Successors returns a shallow copy of the branch direct successors.
+// Modifying the returned slice does not modify the branch topology.
+func (b *Branch) Successors() []*Branch {
+	return slices.Clone(b.successors)
+}
+
+// Layers returns a shallow copy of the branch layers.
+// Modifying the returned slice does not modify the branch layers sequence.
+// The returned elements reference the original Layer instances.
+func (b *Branch) Layers() []Layer {
+	return slices.Clone(b.layers)
+}
+
+// InputShape returns the shape of tensors accepted by the branch.
+// It is inferred from the first layer input.
+// It returns an error if the branch has no layers.
+func (b *Branch) InputShape() (Shape, error) {
+	if len(b.layers) == 0 {
+		return nil, fmt.Errorf("%w: branch %s is empty", ErrInvalidBranch, b.id)
+	}
+	return b.layers[0].InputShape().Clone(), nil
+}
+
+// OutputShape returns the shape of tensors produced by the branch.
+// It is inferred from the last layer output.
+// It returns an error if the branch has no layers.
+func (b *Branch) OutputShape() (Shape, error) {
+	if len(b.layers) == 0 {
+		return nil, fmt.Errorf("%w: branch %s is empty", ErrInvalidBranch, b.id)
+	}
+	return b.layers[len(b.layers)-1].OutputShape().Clone(), nil
+}
+
+// ClearTrainingCache removes data retained by every layer in the branch
+// for backward propagation without changing layer parameters.
+func (b *Branch) ClearTrainingCache() {
+	for _, layer := range b.layers {
+		if layer != nil {
+			layer.ClearTrainingCache()
+		}
+	}
+}
+
+// Reset reinitializes trainable parameters and clears training caches in every layer in this branch.
+func (b *Branch) Reset() error {
+	for layerIndex, layer := range b.layers {
+		if layer == nil {
+			continue
+		}
+		if err := layer.Reset(); err != nil {
+			return fmt.Errorf("branch %s layer %d reset: %w", b.id, layerIndex, err)
+		}
+	}
+	return nil
+}
