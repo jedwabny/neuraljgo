@@ -9,7 +9,7 @@ type FlattenLayer struct {
 }
 
 func NewFlattenLayer(inputShape Shape) (*FlattenLayer, error) {
-	// Flattening ranks below 2 makes no sense
+	// Flattening ranks below 2 makes no sense.
 	if err := inputShape.validate(2, MaxTensorRank); err != nil {
 		return nil, fmt.Errorf("flatten layer: %w", err)
 	}
@@ -74,10 +74,6 @@ func (l *FlattenLayer) ApplyGradients(_ Optimizer) error {
 	return nil
 }
 
-func (l *FlattenLayer) TrainingCache() *TrainingCache {
-	return nil
-}
-
 func (l *FlattenLayer) Specification() *LayerSpecificationDTO {
 	return &LayerSpecificationDTO{
 		TypeID:      FlattenLayerTypeID,
@@ -103,6 +99,12 @@ func (l *FlattenLayer) InputShape() Shape {
 func (l *FlattenLayer) OutputShape() Shape {
 	return NewShape(l.inputShape.Size())
 }
+
+func (l *FlattenLayer) TrainingCache() *TrainingCache {
+	return nil
+}
+
+func (l *FlattenLayer) ClearTrainingCache() {}
 
 func (l *FlattenLayer) Reset() error {
 	return nil
