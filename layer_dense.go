@@ -67,7 +67,7 @@ func NewDenseLayer(inputSize int, outputSize int, activation Activation) (*Dense
 }
 
 func (l *DenseLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
-	l.trainingCache = nil
+	l.ClearTrainingCache()
 
 	if input == nil {
 		return nil, fmt.Errorf("dense layer forward: input tensor is nil")
@@ -166,7 +166,7 @@ func (l *DenseLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 		return nil, err
 	}
 
-	// Compute gradients
+	// Compute gradients.
 	w := l.weights.data
 
 	l.weightGradient.SetZeros()
@@ -217,10 +217,6 @@ func (l *DenseLayer) ApplyGradients(optimizer Optimizer) error {
 	return nil
 }
 
-func (l *DenseLayer) TrainingCache() *TrainingCache {
-	return l.trainingCache
-}
-
 func (l *DenseLayer) Specification() *LayerSpecificationDTO {
 	return &LayerSpecificationDTO{
 		TypeID:      DenseLayerTypeID,
@@ -239,6 +235,9 @@ func (l *DenseLayer) Parameters() *LayerParametersDTO {
 }
 
 func (l *DenseLayer) RestoreParameters(params *LayerParametersDTO) error {
+	if params == nil {
+		return fmt.Errorf("dense layer restore parameters: parameters are nil")
+	}
 	if len(params.Weights) != l.outputSize*l.inputSize {
 		return fmt.Errorf("model contains layer weights size not matching specification: %d != %d",
 			len(params.Weights), l.outputSize*l.inputSize)
@@ -262,8 +261,16 @@ func (l *DenseLayer) OutputShape() Shape {
 	return NewShape(l.outputSize)
 }
 
-func (l *DenseLayer) Reset() error {
+func (l *DenseLayer) TrainingCache() *TrainingCache {
+	return l.trainingCache
+}
+
+func (l *DenseLayer) ClearTrainingCache() {
 	l.trainingCache = nil
+}
+
+func (l *DenseLayer) Reset() error {
+	l.ClearTrainingCache()
 
 	if err := l.initializer.Initialize(l.weights, l.biases); err != nil {
 		return err

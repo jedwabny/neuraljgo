@@ -16,15 +16,13 @@ type Layer interface {
 
 	ApplyGradients(optimizer Optimizer) error
 
-	TrainingCache() *TrainingCache
-
 	// Specification returns the layer specification for model serialization.
 	Specification() *LayerSpecificationDTO
 
 	// Parameters returns the layer parameters for model serialization.
 	Parameters() *LayerParametersDTO
 
-	// LoadParameters restores the layer parameters from a DTO.
+	// RestoreParameters restores the layer parameters from a DTO.
 	// It returns an error if the parameters do not match the layer structure.
 	RestoreParameters(*LayerParametersDTO) error
 
@@ -34,7 +32,14 @@ type Layer interface {
 	// OutputShape returns a copy of the output shape.
 	OutputShape() Shape
 
-	// Reset resets the layer trainable parameters.
+	// TrainingCache returns the cache stored by the last cached Forward execution.
+	TrainingCache() *TrainingCache
+
+	// ClearTrainingCache removes data retained for backward propagation
+	// without changing the layer parameters.
+	ClearTrainingCache()
+
+	// Reset reinitializes trainable parameters and clears training caches.
 	Reset() error
 }
 
