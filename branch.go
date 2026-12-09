@@ -113,7 +113,7 @@ func (b *Branch) Layers() []Layer {
 // It returns an error if the branch has no layers.
 func (b *Branch) InputShape() (Shape, error) {
 	if len(b.layers) == 0 {
-		return nil, fmt.Errorf("%w: branch %s is empty", ErrInvalidBranch, b.id)
+		return nil, fmt.Errorf("%w: branch %s has zero layers", ErrInvalidBranch, b.id)
 	}
 	return b.layers[0].InputShape().Clone(), nil
 }
@@ -123,7 +123,7 @@ func (b *Branch) InputShape() (Shape, error) {
 // It returns an error if the branch has no layers.
 func (b *Branch) OutputShape() (Shape, error) {
 	if len(b.layers) == 0 {
-		return nil, fmt.Errorf("%w: branch %s is empty", ErrInvalidBranch, b.id)
+		return nil, fmt.Errorf("%w: branch %s has zero layers", ErrInvalidBranch, b.id)
 	}
 	return b.layers[len(b.layers)-1].OutputShape().Clone(), nil
 }
