@@ -74,6 +74,19 @@ func WithSoftmaxOutputTransformation() BranchOption {
 	}
 }
 
+// SetOutputTransformation configures the output transformation applied to the branch.
+// It returns an error if branch is already registered within a Network.
+func (b *Branch) SetOutputTransformation(transformation Transformation) error {
+	if b.registered {
+		return fmt.Errorf("%w: cannot modify output transformation of registered branch %s",
+			ErrInvalidBranch, b.id)
+	}
+
+	b.outputTransformation = transformation
+
+	return nil
+}
+
 // SoftmaxTransformation reports whether this Branch uses a Softmax output transformation.
 func (b *Branch) SoftmaxOutputTransformation() bool {
 	switch b.outputTransformation.(type) {
@@ -82,6 +95,39 @@ func (b *Branch) SoftmaxOutputTransformation() bool {
 	default:
 		return false
 	}
+}
+
+// AddLayer appends a layer to the branch processing sequence.
+//
+// The input shape of the added layer must match the output shape
+// of the preceding layer. The first layer defines the branch input shape.
+//
+// It returns an error if the layer input shape does not match the preceding
+// layer output shape, or the branch is already registered within a Network.
+func (b *Branch) AddLayer(layer Layer) error {
+	if layer == nil {
+		return fmt.Errorf("%w: cannot add nil layer to branch %s", ErrInvalidBranch, b.id)
+	}
+
+	if b.registered {
+		return fmt.Errorf("%w: cannot add layer to registered branch %s", ErrInvalidBranch, b.id)
+	}
+
+	if len(b.layers) > 0 {
+		previousShape := b.layers[len(b.layers)-1].OutputShape()
+		inputShape := layer.InputShape()
+
+		if !previousShape.Equal(inputShape) {
+			return fmt.Errorf(
+				"%w: cannot add layer to branch %s: input shape %v does not match previous layer output shape %v",
+				ErrInvalidLayer, b.id, inputShape, previousShape,
+			)
+		}
+	}
+
+	b.layers = append(b.layers, layer)
+
+	return nil
 }
 
 // ID returns the unique identifier of the branch.

@@ -6,5 +6,6 @@ var (
 	ErrInvalidInput   = errors.New("neuraljgo: invalid input")
 	ErrInvalidNetwork = errors.New("neuraljgo: invalid network")
 	ErrInvalidBranch  = errors.New("neuraljgo: invalid branch")
+	ErrInvalidLayer   = errors.New("neuraljgo: invalid layer")
 	ErrModelLocked    = errors.New("neuraljgo: model is locked")
 )
