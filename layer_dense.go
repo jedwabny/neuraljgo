@@ -20,26 +20,39 @@ type DenseLayer struct {
 	trainingCache *TrainingCache
 }
 
-func NewDenseLayer(inputSize int, outputSize int, activation Activation) (*DenseLayer, error) {
+// NewDenseLayer creates a fully connected layer with the given input size,
+// output size, activation and optional configuration.
+//
+// By default, it uses He initialization for ReLUActivation and Xavier
+// initialization for all other activations.
+// WithHeInitializer and WithXavierInitializer override this selection.
+//
+// If multiple initializer options are provided, the last one takes precedence.
+// The layer's trainable parameters are initialized before NewDenseLayer returns.
+func NewDenseLayer(inputSize int, outputSize int, activation Activation, options ...DenseLayerOption) (*DenseLayer, error) {
 	if inputSize <= 0 || outputSize <= 0 {
 		return nil, fmt.Errorf("dense layer input and output size must be higher than zero")
 	}
 
+	if activation == nil {
+		return nil, fmt.Errorf("dense layer init: activation is nil")
+	}
+
 	weightsTensor, err := NewZerosTensor([]int{outputSize, inputSize})
 	if err != nil {
-		return nil, fmt.Errorf("dense layer init: weights tensor creation error: %v", err)
+		return nil, fmt.Errorf("dense layer init: weights tensor creation error: %w", err)
 	}
 	biasesTensor, err := NewZerosTensor([]int{outputSize})
 	if err != nil {
-		return nil, fmt.Errorf("dense layer init: biases tensor creation error: %v", err)
+		return nil, fmt.Errorf("dense layer init: biases tensor creation error: %w", err)
 	}
 	weightGradientTensor, err := NewZerosTensor([]int{outputSize, inputSize})
 	if err != nil {
-		return nil, fmt.Errorf("dense layer init: weight gradient tensor creation error: %v", err)
+		return nil, fmt.Errorf("dense layer init: weight gradient tensor creation error: %w", err)
 	}
 	biasGradientTensor, err := NewZerosTensor([]int{outputSize})
 	if err != nil {
-		return nil, fmt.Errorf("dense layer init: bias gradient tensor creation error: %v", err)
+		return nil, fmt.Errorf("dense layer init: bias gradient tensor creation error: %w", err)
 	}
 
 	layer := &DenseLayer{
@@ -51,19 +64,44 @@ func NewDenseLayer(inputSize int, outputSize int, activation Activation) (*Dense
 		biasGradient:   biasGradientTensor,
 		activation:     activation,
 		initializer:    XavierInitializer{},
-		trainingCache:  nil,
 	}
 
-	switch activation {
-	case ReLUActivation{}:
+	switch activation.(type) {
+	case ReLUActivation, *ReLUActivation:
 		layer.initializer = HeInitializer{}
-	case TanhActivation{}:
-		layer.initializer = XavierInitializer{}
-	default:
-		layer.initializer = XavierInitializer{}
+	}
+
+	for _, option := range options {
+		if option == nil {
+			continue
+		}
+		option(layer)
+	}
+
+	if err := layer.Reset(); err != nil {
+		return nil, fmt.Errorf("dense layer init: %w", err)
 	}
 
 	return layer, nil
+}
+
+// DenseLayerOption configures a DenseLayer during construction.
+type DenseLayerOption func(*DenseLayer)
+
+// WithHeInitializer configures the DenseLayer to use He initialization
+// instead of the initializer selected automatically from its activation.
+func WithHeInitializer() DenseLayerOption {
+	return func(layer *DenseLayer) {
+		layer.initializer = HeInitializer{}
+	}
+}
+
+// WithXavierInitializer configures the DenseLayer to use Xavier initialization
+// instead of the initializer selected automatically from its activation.
+func WithXavierInitializer() DenseLayerOption {
+	return func(layer *DenseLayer) {
+		layer.initializer = XavierInitializer{}
+	}
 }
 
 func (l *DenseLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
@@ -217,8 +255,8 @@ func (l *DenseLayer) ApplyGradients(optimizer Optimizer) error {
 	return nil
 }
 
-func (l *DenseLayer) Specification() *LayerSpecificationDTO {
-	return &LayerSpecificationDTO{
+func (l *DenseLayer) Specification() *ModelLayerSpecificationDTO {
+	return &ModelLayerSpecificationDTO{
 		TypeID:      DenseLayerTypeID,
 		InputShape:  l.InputShape(),
 		OutputShape: l.OutputShape(),
@@ -227,14 +265,14 @@ func (l *DenseLayer) Specification() *LayerSpecificationDTO {
 	}
 }
 
-func (l *DenseLayer) Parameters() *LayerParametersDTO {
-	return &LayerParametersDTO{
+func (l *DenseLayer) Parameters() *ModelLayerParametersDTO {
+	return &ModelLayerParametersDTO{
 		Weights: append([]float64(nil), l.weights.Data()...),
 		Biases:  append([]float64(nil), l.biases.Data()...),
 	}
 }
 
-func (l *DenseLayer) RestoreParameters(params *LayerParametersDTO) error {
+func (l *DenseLayer) RestoreParameters(params *ModelLayerParametersDTO) error {
 	if params == nil {
 		return fmt.Errorf("dense layer restore parameters: parameters are nil")
 	}
