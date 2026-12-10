@@ -111,8 +111,8 @@ func (l *SoftmaxLayer) ApplyGradients(_ Optimizer) error {
 	return nil
 }
 
-func (l *SoftmaxLayer) Specification() *LayerSpecificationDTO {
-	return &LayerSpecificationDTO{
+func (l *SoftmaxLayer) Specification() *ModelLayerSpecificationDTO {
+	return &ModelLayerSpecificationDTO{
 		TypeID:      SoftmaxLayerTypeID,
 		InputShape:  l.InputShape(),
 		OutputShape: l.OutputShape(),
@@ -121,11 +121,11 @@ func (l *SoftmaxLayer) Specification() *LayerSpecificationDTO {
 	}
 }
 
-func (l *SoftmaxLayer) Parameters() *LayerParametersDTO {
-	return &LayerParametersDTO{}
+func (l *SoftmaxLayer) Parameters() *ModelLayerParametersDTO {
+	return &ModelLayerParametersDTO{}
 }
 
-func (l *SoftmaxLayer) RestoreParameters(*LayerParametersDTO) error {
+func (l *SoftmaxLayer) RestoreParameters(*ModelLayerParametersDTO) error {
 	return nil
 }
 

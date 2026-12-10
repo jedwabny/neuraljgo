@@ -84,3 +84,5 @@ func (CrossEntropyLoss) Gradient(predicted *Tensor, target *Tensor) (*Tensor, er
 
 	return NewVector(gradVector), nil
 }
+
+var _ Loss = (*CrossEntropyLoss)(nil)

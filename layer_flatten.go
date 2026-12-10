@@ -74,8 +74,8 @@ func (l *FlattenLayer) ApplyGradients(_ Optimizer) error {
 	return nil
 }
 
-func (l *FlattenLayer) Specification() *LayerSpecificationDTO {
-	return &LayerSpecificationDTO{
+func (l *FlattenLayer) Specification() *ModelLayerSpecificationDTO {
+	return &ModelLayerSpecificationDTO{
 		TypeID:      FlattenLayerTypeID,
 		InputShape:  l.InputShape(),
 		OutputShape: l.OutputShape(),
@@ -84,11 +84,11 @@ func (l *FlattenLayer) Specification() *LayerSpecificationDTO {
 	}
 }
 
-func (l *FlattenLayer) Parameters() *LayerParametersDTO {
-	return &LayerParametersDTO{}
+func (l *FlattenLayer) Parameters() *ModelLayerParametersDTO {
+	return &ModelLayerParametersDTO{}
 }
 
-func (l *FlattenLayer) RestoreParameters(*LayerParametersDTO) error {
+func (l *FlattenLayer) RestoreParameters(*ModelLayerParametersDTO) error {
 	return nil
 }
 

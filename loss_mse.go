@@ -56,3 +56,5 @@ func (MSELoss) Gradient(predicted *Tensor, target *Tensor) (*Tensor, error) {
 
 	return NewVector(gradVector), nil
 }
+
+var _ Loss = (*MSELoss)(nil)

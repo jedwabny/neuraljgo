@@ -7,5 +7,5 @@ type Transformation interface {
 	Apply(input *Tensor) (*Tensor, error)
 
 	// ModelDTO returns the representation for model serialization.
-	ModelDTO() *TransformationDTO
+	ModelDTO() *ModelTransformationDTO
 }

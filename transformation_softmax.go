@@ -19,8 +19,8 @@ func (SoftmaxTransformation) Apply(input *Tensor) (*Tensor, error) {
 	return output, nil
 }
 
-func (SoftmaxTransformation) ModelDTO() *TransformationDTO {
-	return &TransformationDTO{
+func (SoftmaxTransformation) ModelDTO() *ModelTransformationDTO {
+	return &ModelTransformationDTO{
 		TypeID: SoftmaxTransformationTypeID,
 	}
 }

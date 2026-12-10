@@ -17,14 +17,14 @@ type Layer interface {
 	ApplyGradients(optimizer Optimizer) error
 
 	// Specification returns the layer specification for model serialization.
-	Specification() *LayerSpecificationDTO
+	Specification() *ModelLayerSpecificationDTO
 
 	// Parameters returns the layer parameters for model serialization.
-	Parameters() *LayerParametersDTO
+	Parameters() *ModelLayerParametersDTO
 
 	// RestoreParameters restores the layer parameters from a DTO.
 	// It returns an error if the parameters do not match the layer structure.
-	RestoreParameters(*LayerParametersDTO) error
+	RestoreParameters(*ModelLayerParametersDTO) error
 
 	// InputShape returns a copy of the input shape.
 	InputShape() Shape
