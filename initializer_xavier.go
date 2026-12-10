@@ -36,8 +36,8 @@ func (x XavierInitializer) weight(inputSize int, layerSize int) float64 {
 	return rand.Float64()*(2*limit) - limit
 }
 
-func (x XavierInitializer) ModelDTO() *InitializerModelDTO {
-	return &InitializerModelDTO{
+func (x XavierInitializer) ModelDTO() *ModelInitializerDTO {
+	return &ModelInitializerDTO{
 		TypeID: XavierInitializerTypeID,
 	}
 }

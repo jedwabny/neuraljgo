@@ -13,8 +13,8 @@ func (s SigmoidActivation) Derivative(a float64) float64 {
 	return a * (1.0 - a)
 }
 
-func (s SigmoidActivation) ModelDTO() *ActivationModelDTO {
-	return &ActivationModelDTO{
+func (s SigmoidActivation) ModelDTO() *ModelActivationDTO {
+	return &ModelActivationDTO{
 		TypeID: SigmoidActivationTypeID,
 	}
 }

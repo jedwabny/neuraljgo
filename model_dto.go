@@ -2,15 +2,17 @@ package neuraljgo
 
 import "time"
 
+const ModelFormatVersion = 1
+
 type ModelDTO struct {
-	FormatVersion int               `json:"format_version"`
-	Identity      *IdentityDTO      `json:"identity"`
-	Specification *SpecificationDTO `json:"specification"`
-	Parameters    *ParametersDTO    `json:"parameters"`
+	FormatVersion int                    `json:"format_version"`
+	Identity      *ModelIdentityDTO      `json:"identity"`
+	Specification *ModelSpecificationDTO `json:"specification"`
+	Parameters    *ModelParametersDTO    `json:"parameters"`
 }
 
 // IdentityDTO contains optional metadata identifying and describing a model.
-type IdentityDTO struct {
+type ModelIdentityDTO struct {
 	ID             string    `json:"id"`              // Stable model identifier, e.g. "model-0001".
 	Name           string    `json:"name"`            // Human-readable model name, e.g. "LettersClassifier".
 	Description    string    `json:"description"`     // Model description.
@@ -22,45 +24,49 @@ type IdentityDTO struct {
 	CreatedAt      time.Time `json:"created_at"`      // Model artifact creation time.
 }
 
-type SpecificationDTO struct {
-	InputShape  []int                            `json:"input_shape"`
-	BodyLayers  []*LayerSpecificationDTO         `json:"body_layers"`
-	OutputHeads map[HeadID]*HeadSpecificationDTO `json:"output_heads"`
+type ModelSpecificationDTO struct {
+	Branches []*ModelBranchSpecificationDTO `json:"branches"`
 }
 
-type ParametersDTO struct {
-	BodyLayers  []*LayerParametersDTO         `json:"body_layers"`
-	OutputHeads map[HeadID]*HeadParametersDTO `json:"output_heads"`
+type ModelParametersDTO struct {
+	Branches []*ModelBranchParametersDTO `json:"branches"`
 }
 
-type HeadSpecificationDTO struct {
-	HeadLayers            []*LayerSpecificationDTO `json:"head_layers"`
-	SoftmaxTransformation bool                     `json:"softmax_transformation"`
+type ModelBranchSpecificationDTO struct {
+	ID                   BranchID                      `json:"id"`
+	PredecessorID        BranchID                      `json:"predecessor_id"`
+	Layers               []*ModelLayerSpecificationDTO `json:"layers"`
+	OutputTransformation ModelTransformationDTO        `json:"output_transformation"`
 }
 
-type HeadParametersDTO struct {
-	HeadLayers []*LayerParametersDTO `json:"head_layers"`
+type ModelBranchParametersDTO struct {
+	ID     BranchID                   `json:"id"`
+	Layers []*ModelLayerParametersDTO `json:"layers"`
 }
 
-type LayerSpecificationDTO struct {
+type ModelLayerSpecificationDTO struct {
 	TypeID LayerTypeID `json:"type_id"`
 
 	InputShape  Shape `json:"input_shape"`
 	OutputShape Shape `json:"output_shape"`
 
-	Activation  *ActivationModelDTO  `json:"activation"`
-	Initializer *InitializerModelDTO `json:"initializer"`
+	Activation  *ModelActivationDTO  `json:"activation"`
+	Initializer *ModelInitializerDTO `json:"initializer"`
 }
 
-type LayerParametersDTO struct {
+type ModelLayerParametersDTO struct {
 	Weights []float64 `json:"weights"` // Raw Tensor data
 	Biases  []float64 `json:"biases"`  // Raw Tensor data
 }
 
-type ActivationModelDTO struct {
+type ModelActivationDTO struct {
 	TypeID ActivationTypeID `json:"type_id"`
 }
 
-type InitializerModelDTO struct {
+type ModelInitializerDTO struct {
 	TypeID InitializerTypeID `json:"type_id"`
+}
+
+type ModelTransformationDTO struct {
+	TypeID TransformationTypeID `json:"type_id"`
 }

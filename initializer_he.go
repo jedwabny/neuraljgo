@@ -36,8 +36,8 @@ func (h HeInitializer) weightNormal(inputSize int) float64 {
 	return rand.NormFloat64() * std
 }
 
-func (h HeInitializer) ModelDTO() *InitializerModelDTO {
-	return &InitializerModelDTO{
+func (h HeInitializer) ModelDTO() *ModelInitializerDTO {
+	return &ModelInitializerDTO{
 		TypeID: HeInitializerTypeID,
 	}
 }

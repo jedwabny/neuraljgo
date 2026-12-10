@@ -11,8 +11,8 @@ func (LinearActivation) Derivative(a float64) float64 {
 	return 1.0
 }
 
-func (LinearActivation) ModelDTO() *ActivationModelDTO {
-	return &ActivationModelDTO{
+func (LinearActivation) ModelDTO() *ModelActivationDTO {
+	return &ModelActivationDTO{
 		TypeID: LinearActivationTypeID,
 	}
 }

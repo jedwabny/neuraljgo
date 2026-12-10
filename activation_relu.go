@@ -16,8 +16,8 @@ func (ReLUActivation) Derivative(a float64) float64 {
 	return 0.0
 }
 
-func (ReLUActivation) ModelDTO() *ActivationModelDTO {
-	return &ActivationModelDTO{
+func (ReLUActivation) ModelDTO() *ModelActivationDTO {
+	return &ModelActivationDTO{
 		TypeID: ReLUActivationTypeID,
 	}
 }

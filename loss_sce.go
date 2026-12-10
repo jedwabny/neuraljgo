@@ -88,3 +88,5 @@ func (SoftmaxCrossEntropyLoss) Gradient(logits *Tensor, target *Tensor) (*Tensor
 
 	return NewVector(gradVector), nil
 }
+
+var _ Loss = (*SoftmaxCrossEntropyLoss)(nil)
