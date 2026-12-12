@@ -1,14 +1,20 @@
 package neuraljgo
 
-import "fmt"
+import (
+	"fmt"
+	"iter"
+	"slices"
+)
 
-// AddBranch adds a detached branch to the network topology.
+// AddBranch registers a detached branch in the network topology.
 //
 // By default the branch is registered as the root branch and receives the network input.
-// A network can have only one root branch. Additional branches can be added
-// to create separate processing paths for individual predictions.
+// A network can have only one root branch.
 //
-// WithPredecessor adds the branch as a successor of an already registered branch.
+// WithPredecessor attaches the branch as a successor of an already registered branch.
+// Additional branches can be added to create separate processing paths for individual predictions.
+// A branch can have only one predecessor, but may have multiple successors.
+//
 // Branches without successors (terminal branches) define the network outputs.
 //
 // The branch must be fully configured before registration and contain at least one layer.
@@ -32,12 +38,12 @@ func (n *Network) AddBranch(branch *Branch, options ...TopologyOption) error {
 	}
 
 	if branch.predecessor != nil {
-		return fmt.Errorf("%w: branch %s to be added to network topology already has predecessor %s",
+		return fmt.Errorf("%w: branch %s already has predecessor %s",
 			ErrInvalidBranch, branch.id, branch.predecessor.id)
 	}
 
 	if len(branch.successors) > 0 {
-		return fmt.Errorf("%w: branch %s to be added to network topology already has successors",
+		return fmt.Errorf("%w: branch %s already has successors",
 			ErrInvalidBranch, branch.id)
 	}
 
@@ -45,9 +51,16 @@ func (n *Network) AddBranch(branch *Branch, options ...TopologyOption) error {
 		return fmt.Errorf("%w: branch %s has zero layers", ErrInvalidBranch, branch.id)
 	}
 
-	branches := n.orderedBranches()
+	for i, layer := range branch.layers {
+		if layer == nil {
+			return fmt.Errorf("%w: branch %s has nil layer at index %d", ErrInvalidBranch, branch.id, i)
+		}
+	}
+
+	branches := n.Branches()
+
 	for _, b := range branches {
-		if branch.id == b.id {
+		if branch == b || branch.id == b.id {
 			return fmt.Errorf("%w: branch %s already belongs to network topology", ErrInvalidBranch, branch.id)
 		}
 	}
@@ -85,7 +98,7 @@ func WithPredecessor(predecessorID BranchID) TopologyOption {
 		}
 
 		var predecessor *Branch
-		for _, candidate := range network.orderedBranches() {
+		for _, candidate := range network.Branches() {
 			if candidate.id == predecessorID {
 				predecessor = candidate
 				break
@@ -109,12 +122,18 @@ func WithPredecessor(predecessorID BranchID) TopologyOption {
 				ErrInvalidBranch, predecessorShape, predecessorID, branchShape, branch.id)
 		}
 
+		// Output transformations are reserved for terminal branches.
+		if predecessor.outputTransformation != nil {
+			return fmt.Errorf("%w: branch %s predecessor %s has an output transformation", ErrInvalidBranch, branch.id, predecessor.id)
+		}
+
 		// Set the topology relationships.
 		// Ensure that WithPredecessor is not called multiple times.
 		if branch.predecessor != nil {
 			return fmt.Errorf("%w: branch %s to be added to network topology already has predecessor %s",
 				ErrInvalidBranch, branch.id, branch.predecessor.id)
 		}
+
 		predecessor.successors = append(predecessor.successors, branch)
 		branch.predecessor = predecessor
 
@@ -122,34 +141,62 @@ func WithPredecessor(predecessorID BranchID) TopologyOption {
 	}
 }
 
-// orderedBranches returns all branches in breadth-first (BFS) order.
-// Each branch appears before its successors, whose order follows
-// the order in which they were registered with AddBranch.
-func (n *Network) orderedBranches() []*Branch {
-	if n.topologyRoot == nil {
-		return nil
+// TopologyRoot returns the root branch of the network topology.
+// It returns nil if the network has no registered root branch.
+func (n *Network) TopologyRoot() *Branch {
+	return n.topologyRoot
+}
+
+// Branches returns the branches in the network topology in depth-first preorder,
+// preserving the order of successors.
+// The returned slice is independent of the network's topology,
+// but its elements reference the original Branch instances.
+func (n *Network) Branches() []*Branch {
+	var branches []*Branch
+
+	for branch := range n.branchSeq() {
+		branches = append(branches, branch)
 	}
 
-	ordered := make([]*Branch, 0)
-	visited := make(map[*Branch]struct{})
-	queue := []*Branch{n.topologyRoot}
+	return branches
+}
 
-	for len(queue) > 0 {
-		branch := queue[0]
-		queue = queue[1:]
-
-		if branch == nil {
-			continue
+// BranchByID finds the branch with the given ID in the network topology.
+// It returns the branch and true if a matching branch exists,
+// or nil and false otherwise.
+func (n *Network) BranchByID(id BranchID) (*Branch, bool) {
+	for branch := range n.branchSeq() {
+		if branch.id == id {
+			return branch, true
 		}
-
-		if _, exists := visited[branch]; exists {
-			continue
-		}
-
-		visited[branch] = struct{}{}
-		ordered = append(ordered, branch)
-		queue = append(queue, branch.successors...)
 	}
 
-	return ordered
+	return nil, false
+}
+
+// branchSeq returns an iterator over branches in depth-first preorder,
+// preserving the order of successors.
+func (n *Network) branchSeq() iter.Seq[*Branch] {
+	return func(yield func(*Branch) bool) {
+		if n.topologyRoot == nil {
+			return
+		}
+
+		stack := []*Branch{n.topologyRoot}
+
+		for len(stack) > 0 {
+			last := len(stack) - 1
+			branch := stack[last]
+			stack = stack[:last]
+
+			if !yield(branch) {
+				return
+			}
+
+			// Preserve registration order during traversal.
+			for _, v := range slices.Backward(branch.successors) {
+				stack = append(stack, v)
+			}
+		}
+	}
 }
