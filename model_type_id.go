@@ -38,9 +38,9 @@ func NewActivationByTypeID(typeID ActivationTypeID) (Activation, error) {
 type LossTypeID string
 
 const (
-	MSELossTypeID                 LossTypeID = "mse"
-	CrossEntropyLossTypeID        LossTypeID = "ce"
-	SoftmaxCrossEntropyLossTypeID LossTypeID = "sce"
+	MSELossTypeID                     LossTypeID = "mse"
+	CategoricalCrossEntropyLossTypeID LossTypeID = "cce"
+	SoftmaxCrossEntropyLossTypeID     LossTypeID = "sce"
 )
 
 // NewLossByTypeID creates a built-in loss by its type ID.
@@ -48,8 +48,8 @@ func NewLossByTypeID(typeID LossTypeID) (Loss, error) {
 	switch typeID {
 	case MSELossTypeID:
 		return MSELoss{}, nil
-	case CrossEntropyLossTypeID:
-		return CrossEntropyLoss{}, nil
+	case CategoricalCrossEntropyLossTypeID:
+		return CategoricalCrossEntropyLoss{}, nil
 	case SoftmaxCrossEntropyLossTypeID:
 		return SoftmaxCrossEntropyLoss{}, nil
 	default:

@@ -5,14 +5,15 @@ import (
 	"math"
 )
 
-// softmaxCrossEntropyLoss computes categorical cross-entropy directly from logits.
+// SoftmaxCrossEntropyLoss computes cross-entropy directly
+// from unnormalized class scores (logits).
 //
-// SoftmaxCrossEntropyLoss combines the Softmax and Cross Entropy operations for the learning path.
-// Its gradient with respect to the logits is softmax(logits) - target, avoiding a separate Softmax backward operation.
+// It combines Softmax and Cross Entropy steps together,
+// avoiding a separate Softmax backward operation.
+//
+// Its gradient is calculated with respect to logits: softmax(logits) - target.
 type SoftmaxCrossEntropyLoss struct{}
 
-// Forward computes the penalty for wrong predictions directly from raw model outputs (logits)
-// by combining the Softmax function and negative log-likelihood into a single forward pass
 func (SoftmaxCrossEntropyLoss) Forward(logits *Tensor, target *Tensor) (float64, error) {
 	if err := requireLossInput(logits, target); err != nil {
 		return 0.0, fmt.Errorf("softmax cross entropy loss forward: %w", err)

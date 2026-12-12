@@ -5,15 +5,13 @@ import (
 	"math"
 )
 
-// CrossEntropyLoss for classification with Softmax output
-// CrossEntropyLoss computes categorical cross-entropy for probability predictions.
+// CategoricalCrossEntropyLoss computes cross-entropy from probability distribution.
 //
-// CrossEntropyLoss expects predicted values to be probabilities, typically produced by a Softmax layer.
-// Its gradient is with respect to those predictions and is -target / predicted.
-// When Softmax is the last ordinary layer, the gradient is subsequently propagated through Softmax during backward propagation.
-type CrossEntropyLoss struct{}
+// Its input must provide probabilities, typically produced by a Softmax layer.
+// Its gradient is calculated with respect to probabilities (-target / predicted).
+type CategoricalCrossEntropyLoss struct{}
 
-func (CrossEntropyLoss) Forward(predicted *Tensor, target *Tensor) (float64, error) {
+func (CategoricalCrossEntropyLoss) Forward(predicted *Tensor, target *Tensor) (float64, error) {
 	if err := requireLossInput(predicted, target); err != nil {
 		return 0.0, fmt.Errorf("cross entropy loss forward: %w", err)
 	}
@@ -49,7 +47,7 @@ func (CrossEntropyLoss) Forward(predicted *Tensor, target *Tensor) (float64, err
 	return loss, nil
 }
 
-func (CrossEntropyLoss) Gradient(predicted *Tensor, target *Tensor) (*Tensor, error) {
+func (CategoricalCrossEntropyLoss) Gradient(predicted *Tensor, target *Tensor) (*Tensor, error) {
 	if err := requireLossInput(predicted, target); err != nil {
 		return nil, fmt.Errorf("cross entropy loss gradient: %w", err)
 	}
@@ -85,4 +83,4 @@ func (CrossEntropyLoss) Gradient(predicted *Tensor, target *Tensor) (*Tensor, er
 	return NewVector(gradVector), nil
 }
 
-var _ Loss = (*CrossEntropyLoss)(nil)
+var _ Loss = (*CategoricalCrossEntropyLoss)(nil)
