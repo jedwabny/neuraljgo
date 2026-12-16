@@ -5,16 +5,25 @@ type Layer interface {
 	//
 	// Each layer defines its own input and output shape requirements.
 	//
-	// If storeTrainingCache is true, the layer stores the data required by Backward.
-	Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error)
+	// Processing does not modify the input tensor.
+	Forward(input *Tensor) (*Tensor, error)
 
-	// Backward propagates the output gradient through the layer.
+	// forwardWithTrainingCache computes the output while retaining intermediate
+	// data required by backward.
 	//
-	// The output gradient must have the same shape as the tensor returned by Forward.
-	// The returned gradient has the same shape as the input tensor passed to Forward.
-	Backward(outputGrad *Tensor) (*Tensor, error)
+	// Processing does not modify the input tensor.
+	forwardWithTrainingCache(input *Tensor) (*Tensor, error)
 
-	ApplyGradients(optimizer Optimizer) error
+	// backward propagates the output gradient through the layer.
+	//
+	// The output gradient must have the same shape as the output
+	// by the corresponding forwardWithTrainingCache call.
+	// The returned gradient has the same shape as the input tensor
+	// passed to that call.
+	backward(outputGrad *Tensor) (*Tensor, error)
+
+	// applyGradients applies accumulated parameter gradients using the given optimizer.
+	applyGradients(optimizer Optimizer) error
 
 	// Specification returns the layer specification for model serialization.
 	Specification() *ModelLayerSpecificationDTO
@@ -24,7 +33,7 @@ type Layer interface {
 
 	// RestoreParameters restores the layer parameters from a DTO.
 	// It returns an error if the parameters do not match the layer structure.
-	RestoreParameters(*ModelLayerParametersDTO) error
+	restoreParameters(*ModelLayerParametersDTO) error
 
 	// InputShape returns a copy of the input shape.
 	InputShape() Shape
@@ -32,18 +41,20 @@ type Layer interface {
 	// OutputShape returns a copy of the output shape.
 	OutputShape() Shape
 
-	// TrainingCache returns the cache stored by the last cached Forward execution.
-	TrainingCache() *TrainingCache
+	// clearTrainingCache removes the cached data stored by the cached forward execution.
+	clearTrainingCache()
 
-	// ClearTrainingCache removes data retained for backward propagation
-	// without changing the layer parameters.
-	ClearTrainingCache()
-
-	// Reset reinitializes trainable parameters and clears training caches.
-	Reset() error
+	// reset reinitializes trainable parameters and clears data retained for backpropagation.
+	reset() error
 }
 
 type TrainingCache struct {
 	Input  *Tensor
 	Output *Tensor
+}
+
+// isSoftmaxLayer reports whether layer is an ordinary Softmax layer.
+func isSoftmaxLayer(layer Layer) bool {
+	_, ok := layer.(*SoftmaxLayer)
+	return ok
 }

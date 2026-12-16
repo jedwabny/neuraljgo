@@ -19,9 +19,11 @@ func NewFlattenLayer(inputShape Shape) (*FlattenLayer, error) {
 	}, nil
 }
 
-// Forward flattens the input tensor into a rank-1 tensor.
-// The storeTrainingCache parameter is ignored because FlattenLayer does not require a training cache.
-func (l *FlattenLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
+func (l *FlattenLayer) Forward(input *Tensor) (*Tensor, error) {
+	return l.forward(input)
+}
+
+func (l *FlattenLayer) forward(input *Tensor) (*Tensor, error) {
 	if input == nil {
 		return nil, fmt.Errorf("flatten layer forward: input tensor is nil")
 	}
@@ -43,7 +45,11 @@ func (l *FlattenLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor,
 	return input.Flatten(), nil
 }
 
-func (l *FlattenLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
+func (l *FlattenLayer) forwardWithTrainingCache(input *Tensor) (*Tensor, error) {
+	return l.forward(input)
+}
+
+func (l *FlattenLayer) backward(outputGrad *Tensor) (*Tensor, error) {
 	if outputGrad == nil {
 		return nil, fmt.Errorf("flatten layer backward: output gradient tensor is nil")
 	}
@@ -70,7 +76,7 @@ func (l *FlattenLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 	return inputGrad, nil
 }
 
-func (l *FlattenLayer) ApplyGradients(_ Optimizer) error {
+func (l *FlattenLayer) applyGradients(_ Optimizer) error {
 	return nil
 }
 
@@ -88,7 +94,7 @@ func (l *FlattenLayer) Parameters() *ModelLayerParametersDTO {
 	return &ModelLayerParametersDTO{}
 }
 
-func (l *FlattenLayer) RestoreParameters(*ModelLayerParametersDTO) error {
+func (l *FlattenLayer) restoreParameters(*ModelLayerParametersDTO) error {
 	return nil
 }
 
@@ -100,13 +106,9 @@ func (l *FlattenLayer) OutputShape() Shape {
 	return NewShape(l.inputShape.Size())
 }
 
-func (l *FlattenLayer) TrainingCache() *TrainingCache {
-	return nil
-}
+func (l *FlattenLayer) clearTrainingCache() {}
 
-func (l *FlattenLayer) ClearTrainingCache() {}
-
-func (l *FlattenLayer) Reset() error {
+func (l *FlattenLayer) reset() error {
 	return nil
 }
 

@@ -78,7 +78,7 @@ func NewDenseLayer(inputSize int, outputSize int, activation Activation, options
 		option(layer)
 	}
 
-	if err := layer.Reset(); err != nil {
+	if err := layer.reset(); err != nil {
 		return nil, fmt.Errorf("dense layer init: %w", err)
 	}
 
@@ -104,9 +104,11 @@ func WithXavierInitializer() DenseLayerOption {
 	}
 }
 
-func (l *DenseLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
-	l.ClearTrainingCache()
+func (l *DenseLayer) Forward(input *Tensor) (*Tensor, error) {
+	return l.forward(input)
+}
 
+func (l *DenseLayer) forward(input *Tensor) (*Tensor, error) {
 	if input == nil {
 		return nil, fmt.Errorf("dense layer forward: input tensor is nil")
 	}
@@ -156,17 +158,26 @@ func (l *DenseLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, e
 		outputVector[o] = a
 	}
 
-	if storeTrainingCache {
-		l.trainingCache = &TrainingCache{
-			Input:  input.Clone(),
-			Output: NewVector(outputVector),
-		}
-	}
-
 	return NewVector(outputVector), nil
 }
 
-func (l *DenseLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
+func (l *DenseLayer) forwardWithTrainingCache(input *Tensor) (*Tensor, error) {
+	l.clearTrainingCache()
+
+	output, err := l.forward(input)
+	if err != nil {
+		return nil, err
+	}
+
+	l.trainingCache = &TrainingCache{
+		Input:  input.Clone(),
+		Output: output.Clone(),
+	}
+
+	return output, nil
+}
+
+func (l *DenseLayer) backward(outputGrad *Tensor) (*Tensor, error) {
 	if l.trainingCache == nil || l.trainingCache.Input == nil || l.trainingCache.Output == nil {
 		return nil, fmt.Errorf("dense layer backward: training cache is empty")
 	}
@@ -228,7 +239,7 @@ func (l *DenseLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 	return NewVector(inputGradVector), nil
 }
 
-func (l *DenseLayer) ApplyGradients(optimizer Optimizer) error {
+func (l *DenseLayer) applyGradients(optimizer Optimizer) error {
 	if optimizer == nil {
 		return fmt.Errorf("dense layer apply gradients: optimizer is nil")
 	}
@@ -272,7 +283,7 @@ func (l *DenseLayer) Parameters() *ModelLayerParametersDTO {
 	}
 }
 
-func (l *DenseLayer) RestoreParameters(params *ModelLayerParametersDTO) error {
+func (l *DenseLayer) restoreParameters(params *ModelLayerParametersDTO) error {
 	if params == nil {
 		return fmt.Errorf("dense layer restore parameters: parameters are nil")
 	}
@@ -299,16 +310,12 @@ func (l *DenseLayer) OutputShape() Shape {
 	return NewShape(l.outputSize)
 }
 
-func (l *DenseLayer) TrainingCache() *TrainingCache {
-	return l.trainingCache
-}
-
-func (l *DenseLayer) ClearTrainingCache() {
+func (l *DenseLayer) clearTrainingCache() {
 	l.trainingCache = nil
 }
 
-func (l *DenseLayer) Reset() error {
-	l.ClearTrainingCache()
+func (l *DenseLayer) reset() error {
+	l.clearTrainingCache()
 
 	if err := l.initializer.Initialize(l.weights, l.biases); err != nil {
 		return err
