@@ -174,23 +174,23 @@ func (b *Branch) OutputShape() (Shape, error) {
 	return b.layers[len(b.layers)-1].OutputShape().Clone(), nil
 }
 
-// ClearTrainingCache removes data retained by every layer in the branch
+// clearTrainingCache removes data retained by every layer in the branch
 // for backward propagation without changing layer parameters.
-func (b *Branch) ClearTrainingCache() {
+func (b *Branch) clearTrainingCache() {
 	for _, layer := range b.layers {
 		if layer != nil {
-			layer.ClearTrainingCache()
+			layer.clearTrainingCache()
 		}
 	}
 }
 
-// Reset reinitializes trainable parameters and clears training caches in every layer in this branch.
-func (b *Branch) Reset() error {
+// reset reinitializes trainable parameters and clears training caches in every layer in this branch.
+func (b *Branch) reset() error {
 	for layerIndex, layer := range b.layers {
 		if layer == nil {
 			continue
 		}
-		if err := layer.Reset(); err != nil {
+		if err := layer.reset(); err != nil {
 			return fmt.Errorf("branch %s layer %d reset: %w", b.id, layerIndex, err)
 		}
 	}
