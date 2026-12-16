@@ -25,9 +25,11 @@ func NewSoftmaxLayer(inputSize int) (*SoftmaxLayer, error) {
 	}, nil
 }
 
-func (l *SoftmaxLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor, error) {
-	l.ClearTrainingCache()
+func (l *SoftmaxLayer) Forward(input *Tensor) (*Tensor, error) {
+	return l.forward(input)
+}
 
+func (l *SoftmaxLayer) forward(input *Tensor) (*Tensor, error) {
 	if input == nil {
 		return nil, fmt.Errorf("softmax layer forward: input tensor is nil")
 	}
@@ -51,17 +53,25 @@ func (l *SoftmaxLayer) Forward(input *Tensor, storeTrainingCache bool) (*Tensor,
 		return nil, fmt.Errorf("softmax layer forward: %w", err)
 	}
 
-	if storeTrainingCache {
-		l.trainingCache = &TrainingCache{
-			Input:  input.Clone(),
-			Output: output.Clone(),
-		}
+	return output, nil
+}
+func (l *SoftmaxLayer) forwardWithTrainingCache(input *Tensor) (*Tensor, error) {
+	l.clearTrainingCache()
+
+	output, err := l.forward(input)
+	if err != nil {
+		return nil, err
+	}
+
+	l.trainingCache = &TrainingCache{
+		Input:  input.Clone(),
+		Output: output.Clone(),
 	}
 
 	return output, nil
 }
 
-func (l *SoftmaxLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
+func (l *SoftmaxLayer) backward(outputGrad *Tensor) (*Tensor, error) {
 	if l.trainingCache == nil || l.trainingCache.Input == nil || l.trainingCache.Output == nil {
 		return nil, fmt.Errorf("softmax layer backward: training cache is empty")
 	}
@@ -107,7 +117,7 @@ func (l *SoftmaxLayer) Backward(outputGrad *Tensor) (*Tensor, error) {
 	return NewVector(inputGradVector), nil
 }
 
-func (l *SoftmaxLayer) ApplyGradients(_ Optimizer) error {
+func (l *SoftmaxLayer) applyGradients(_ Optimizer) error {
 	return nil
 }
 
@@ -125,7 +135,7 @@ func (l *SoftmaxLayer) Parameters() *ModelLayerParametersDTO {
 	return &ModelLayerParametersDTO{}
 }
 
-func (l *SoftmaxLayer) RestoreParameters(*ModelLayerParametersDTO) error {
+func (l *SoftmaxLayer) restoreParameters(*ModelLayerParametersDTO) error {
 	return nil
 }
 
@@ -137,16 +147,12 @@ func (l *SoftmaxLayer) OutputShape() Shape {
 	return NewShape(l.inputSize)
 }
 
-func (l *SoftmaxLayer) TrainingCache() *TrainingCache {
-	return l.trainingCache
-}
-
-func (l *SoftmaxLayer) ClearTrainingCache() {
+func (l *SoftmaxLayer) clearTrainingCache() {
 	l.trainingCache = nil
 }
 
-func (l *SoftmaxLayer) Reset() error {
-	l.ClearTrainingCache()
+func (l *SoftmaxLayer) reset() error {
+	l.clearTrainingCache()
 
 	return nil
 }
