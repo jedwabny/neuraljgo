@@ -178,18 +178,24 @@ func (l *DenseLayer) forwardWithTrainingCache(input *Tensor) (*Tensor, error) {
 }
 
 func (l *DenseLayer) backward(outputGrad *Tensor) (*Tensor, error) {
+	defer l.clearTrainingCache()
+
 	if l.trainingCache == nil || l.trainingCache.Input == nil || l.trainingCache.Output == nil {
 		return nil, fmt.Errorf("dense layer backward: training cache is empty")
 	}
 
+	if l.activation == nil {
+		return nil, fmt.Errorf("dense layer backward: activation is nil")
+	}
+
 	if outputGrad == nil {
-		return nil, fmt.Errorf("dense layer backward: output gradient tensor is nil")
+		return nil, fmt.Errorf("%w: dense layer backward: output gradient tensor is nil", ErrInvalidGradient)
 	}
 
 	if !outputGrad.Shape().Equal(l.OutputShape()) {
 		return nil, fmt.Errorf(
-			"dense layer backward: gradient shape mismatch: expected %v, got %v",
-			l.OutputShape(), outputGrad.Shape(),
+			"%w: dense layer backward: gradient shape mismatch: expected %v, got %v",
+			ErrInvalidGradient, l.OutputShape(), outputGrad.Shape(),
 		)
 	}
 
@@ -202,7 +208,7 @@ func (l *DenseLayer) backward(outputGrad *Tensor) (*Tensor, error) {
 
 	outputGradVector, err := outputGrad.Vector()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: dense layer backward: convert output gradient to vector: %w", ErrProcessing, err)
 	}
 
 	cachedInputVector, err := l.trainingCache.Input.Vector()
@@ -242,6 +248,14 @@ func (l *DenseLayer) backward(outputGrad *Tensor) (*Tensor, error) {
 func (l *DenseLayer) applyGradients(optimizer Optimizer) error {
 	if optimizer == nil {
 		return fmt.Errorf("dense layer apply gradients: optimizer is nil")
+	}
+
+	if l.weights == nil {
+		return fmt.Errorf("dense layer apply gradients: weights are nil")
+	}
+
+	if l.biases == nil {
+		return fmt.Errorf("dense layer apply gradients: biases are nil")
 	}
 
 	if l.weightGradient == nil {

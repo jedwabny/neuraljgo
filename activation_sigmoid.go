@@ -18,3 +18,5 @@ func (s SigmoidActivation) ModelDTO() *ModelActivationDTO {
 		TypeID: SigmoidActivationTypeID,
 	}
 }
+
+var _ Activation = SigmoidActivation{}

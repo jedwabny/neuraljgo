@@ -11,6 +11,8 @@ type Layer interface {
 	// forwardWithTrainingCache computes the output while retaining intermediate
 	// data required by backward.
 	//
+	// In case of processing failure, training cache is not populated.
+	//
 	// Processing does not modify the input tensor.
 	forwardWithTrainingCache(input *Tensor) (*Tensor, error)
 
@@ -18,8 +20,9 @@ type Layer interface {
 	//
 	// The output gradient must have the same shape as the output
 	// by the corresponding forwardWithTrainingCache call.
-	// The returned gradient has the same shape as the input tensor
-	// passed to that call.
+	// The returned gradient has the same shape as the input tensor passed to that call.
+	//
+	// Calling backward consumes the training cache, whether it succeeds or fails.
 	backward(outputGrad *Tensor) (*Tensor, error)
 
 	// applyGradients applies accumulated parameter gradients using the given optimizer.

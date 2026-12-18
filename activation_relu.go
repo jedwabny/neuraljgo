@@ -21,3 +21,5 @@ func (ReLUActivation) ModelDTO() *ModelActivationDTO {
 		TypeID: ReLUActivationTypeID,
 	}
 }
+
+var _ Activation = ReLUActivation{}
