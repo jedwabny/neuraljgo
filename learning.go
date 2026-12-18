@@ -10,6 +10,7 @@ import (
 // Intermediate branches cannot be selected.
 // They receive gradients from their successors through backpropagation.
 type LearningObjective struct {
+	// BranchID identifies the terminal branch trained by this objective.
 	BranchID BranchID
 
 	// Target contains the expected output for the branch.
@@ -25,7 +26,7 @@ type LearningObjective struct {
 	LossWeight float64
 }
 
-// NewLearningObjective creates a learning objective for an output branch.
+// NewLearningObjective creates a learning objective for terminal branch.
 func NewLearningObjective(branchID BranchID, target *Tensor, loss Loss, lossWeight float64) LearningObjective {
 	return LearningObjective{
 		BranchID:   branchID,
@@ -35,12 +36,13 @@ func NewLearningObjective(branchID BranchID, target *Tensor, loss Loss, lossWeig
 	}
 }
 
-// LearningResult contains loss values produced by learning operation before trainable parameters are updated.
+// LearningResult contains loss values produced by learning operation
+// before trainable parameters are updated.
 type LearningResult struct {
-	// Losses contains the unweighted loss calculated for each selected output branch.
+	// Losses contains the unweighted loss calculated for each selected terminal branch.
 	Losses map[BranchID]float64
 
-	// TotalLoss is the sum of the selected losses multiplied by their weights.
+	// TotalLoss is the sum of the selected losses multiplied by their respective weights.
 	TotalLoss float64
 }
 
@@ -88,38 +90,31 @@ func (o LearningObjective) evaluate(branch *Branch, rawOutput *Tensor) (float64,
 		return lossValue, nil, nil
 	}
 
-	gradient, err := o.Loss.Gradient(rawOutput, o.Target)
+	lossGrad, err := o.Loss.Gradient(rawOutput, o.Target)
 	if err != nil {
 		return 0, nil, fmt.Errorf(
 			"learning objective for branch %s: calculate gradient: %w", branch.id, err,
 		)
 	}
 
-	if gradient == nil {
+	if lossGrad == nil {
 		return 0, nil, fmt.Errorf(
 			"%w: loss for branch %s returned a nil gradient", ErrProcessing, branch.id,
 		)
 	}
 
-	if !gradient.Shape().Equal(rawOutput.Shape()) {
+	if !lossGrad.Shape().Equal(rawOutput.Shape()) {
 		return 0, nil, fmt.Errorf(
 			"%w: loss gradient shape mismatch for branch %s: expected %v, got %v",
-			ErrProcessing, branch.id, rawOutput.Shape(), gradient.Shape(),
-		)
-	}
-
-	if gradient.DataSize() != gradient.Size() {
-		return 0, nil, fmt.Errorf(
-			"%w: loss gradient data size for branch %s does not match its tensor size",
-			ErrProcessing, branch.id,
+			ErrProcessing, branch.id, rawOutput.Shape(), lossGrad.Shape(),
 		)
 	}
 
 	if o.LossWeight != 1 {
-		gradient = gradient.MulScalar(o.LossWeight)
+		lossGrad = lossGrad.MulScalar(o.LossWeight)
 	}
 
-	return lossValue, gradient, nil
+	return lossValue, lossGrad, nil
 }
 
 // Validate verifies that the objective is correctly configured
@@ -134,7 +129,7 @@ func (o LearningObjective) evaluate(branch *Branch, rawOutput *Tensor) (float64,
 // Output transformations must remain compatible with the selected loss.
 // In particular, SoftmaxTransformation requires SoftmaxCrossEntropyLoss,
 // which applies softmax internally during training.
-func (l LearningObjective) validate(branch *Branch) error {
+func (o LearningObjective) validate(branch *Branch) error {
 	if branch == nil {
 		return fmt.Errorf("%w: learning objective branch is nil", ErrInvalidBranch)
 	}
@@ -143,12 +138,12 @@ func (l LearningObjective) validate(branch *Branch) error {
 		return fmt.Errorf("%w: learning objective branch %s is not registered in a network", ErrInvalidBranch, branch.id)
 	}
 
-	if l.BranchID == "" {
+	if o.BranchID == "" {
 		return fmt.Errorf("%w: learning objective has an empty branch ID", ErrInvalidInput)
 	}
 
-	if l.BranchID != branch.id {
-		return fmt.Errorf("%w: learning objective branch ID %s does not match branch ID %s", ErrInvalidInput, l.BranchID, branch.id)
+	if o.BranchID != branch.id {
+		return fmt.Errorf("%w: learning objective branch ID %s does not match branch ID %s", ErrInvalidInput, o.BranchID, branch.id)
 	}
 
 	if len(branch.successors) != 0 {
@@ -159,15 +154,15 @@ func (l LearningObjective) validate(branch *Branch) error {
 		return fmt.Errorf("%w: branch %s has zero layers", ErrInvalidBranch, branch.id)
 	}
 
-	if l.Target == nil {
+	if o.Target == nil {
 		return fmt.Errorf("%w: target for branch %s is nil", ErrInvalidInput, branch.id)
 	}
 
-	if l.Loss == nil {
+	if o.Loss == nil {
 		return fmt.Errorf("%w: loss for branch %s is nil", ErrInvalidInput, branch.id)
 	}
 
-	if math.IsNaN(l.LossWeight) || math.IsInf(l.LossWeight, 0) || l.LossWeight < 0 {
+	if math.IsNaN(o.LossWeight) || math.IsInf(o.LossWeight, 0) || o.LossWeight < 0 {
 		return fmt.Errorf("%w: loss weight for branch %s must be finite and non-negative", ErrInvalidInput, branch.id)
 	}
 
@@ -175,10 +170,10 @@ func (l LearningObjective) validate(branch *Branch) error {
 
 	// The target must have the same shape as the raw output produced by the final layer.
 	lastLayerShape := lastLayer.OutputShape()
-	if !l.Target.Shape().Equal(lastLayerShape) {
+	if !o.Target.Shape().Equal(lastLayerShape) {
 		return fmt.Errorf(
 			"%w: target shape mismatch for branch %s: expected %v, got %v",
-			ErrInvalidInput, branch.id, lastLayerShape, l.Target.Shape(),
+			ErrInvalidInput, branch.id, lastLayerShape, o.Target.Shape(),
 		)
 	}
 
@@ -191,7 +186,7 @@ func (l LearningObjective) validate(branch *Branch) error {
 	}
 
 	if branch.SoftmaxOutputTransformation() {
-		switch l.Loss.(type) {
+		switch o.Loss.(type) {
 		case SoftmaxCrossEntropyLoss, *SoftmaxCrossEntropyLoss:
 			// Compatible.
 		default:
@@ -203,7 +198,7 @@ func (l LearningObjective) validate(branch *Branch) error {
 	}
 
 	// Validate compatibility of the losses.
-	switch l.Loss.(type) {
+	switch o.Loss.(type) {
 	case SoftmaxCrossEntropyLoss, *SoftmaxCrossEntropyLoss:
 		if isSoftmaxLayer(lastLayer) {
 			return fmt.Errorf(

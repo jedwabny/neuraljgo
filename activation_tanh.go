@@ -18,3 +18,5 @@ func (TanhActivation) ModelDTO() *ModelActivationDTO {
 		TypeID: TanhActivationTypeID,
 	}
 }
+
+var _ Activation = TanhActivation{}

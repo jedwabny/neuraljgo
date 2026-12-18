@@ -38,12 +38,12 @@ func (n *Network) AddBranch(branch *Branch, options ...TopologyOption) error {
 	}
 
 	if branch.predecessor != nil {
-		return fmt.Errorf("%w: branch %s already has predecessor %s",
+		return fmt.Errorf("%w: branch must be detached but %s already has predecessor %s",
 			ErrInvalidBranch, branch.id, branch.predecessor.id)
 	}
 
 	if len(branch.successors) > 0 {
-		return fmt.Errorf("%w: branch %s already has successors",
+		return fmt.Errorf("%w: branch must be detached but %s already has successors",
 			ErrInvalidBranch, branch.id)
 	}
 
@@ -55,6 +55,11 @@ func (n *Network) AddBranch(branch *Branch, options ...TopologyOption) error {
 		if layer == nil {
 			return fmt.Errorf("%w: branch %s has nil layer at index %d", ErrInvalidBranch, branch.id, i)
 		}
+	}
+
+	if isSoftmaxLayer(branch.layers[len(branch.layers)-1]) && branch.SoftmaxOutputTransformation() {
+		return fmt.Errorf("%w: branch %s has both a final Softmax layer and a Softmax output transformation",
+			ErrInvalidBranch, branch.id)
 	}
 
 	branches := n.Branches()
@@ -73,7 +78,7 @@ func (n *Network) AddBranch(branch *Branch, options ...TopologyOption) error {
 
 	if branch.predecessor == nil {
 		if n.topologyRoot != nil {
-			return fmt.Errorf("%w: network already has a root branch %s", ErrInvalidNetwork, n.topologyRoot.id)
+			return fmt.Errorf("%w: only one root branch is allowed", ErrInvalidNetwork)
 		}
 		n.topologyRoot = branch
 	}
@@ -90,8 +95,23 @@ type TopologyOption func(*Network, *Branch) error
 // as a successor of the already registered branch identified by predecessorID.
 func WithPredecessor(predecessorID BranchID) TopologyOption {
 	return func(network *Network, branch *Branch) error {
+		if network == nil {
+			return fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
+		}
+		if branch == nil {
+			return fmt.Errorf("%w: branch is nil", ErrInvalidBranch)
+		}
 		if network.topologyRoot == nil {
 			return fmt.Errorf("%w: cannot add a successor before registering a root branch", ErrInvalidNetwork)
+		}
+		if branch.id == BodyBranchID {
+			return fmt.Errorf("%w: branch ID %s is reserved for root branch", ErrInvalidBranch, BodyBranchID)
+		}
+		// Set the topology relationships.
+		// Ensure that WithPredecessor is not called multiple times.
+		if branch.predecessor != nil {
+			return fmt.Errorf("%w: branch %s to be added to network topology already has predecessor %s",
+				ErrInvalidBranch, branch.id, branch.predecessor.id)
 		}
 		if predecessorID == "" {
 			return fmt.Errorf("%w: predecessor BranchID is empty", ErrInvalidBranch)
@@ -111,27 +131,24 @@ func WithPredecessor(predecessorID BranchID) TopologyOption {
 
 		predecessorShape, err := predecessor.OutputShape()
 		if err != nil {
-			return fmt.Errorf("%w: branch %s output shape error: %w", ErrInvalidBranch, predecessorID, err)
+			return fmt.Errorf("%w: predecessor branch %s output shape: %w", ErrInvalidBranch, predecessorID, err)
 		}
 		branchShape, err := branch.InputShape()
 		if err != nil {
-			return fmt.Errorf("%w: branch %s input shape error: %w", ErrInvalidBranch, branch.id, err)
+			return fmt.Errorf("%w: successor branch %s input shape: %w", ErrInvalidBranch, branch.id, err)
 		}
 		if !predecessorShape.Equal(branchShape) {
-			return fmt.Errorf("%w: The output shape %v of predecessor branch %s does not match the input shape %v of successor branch %s",
+			return fmt.Errorf(
+				"%w: output shape %v of predecessor branch %s does not match input shape %v of successor branch %s",
 				ErrInvalidBranch, predecessorShape, predecessorID, branchShape, branch.id)
 		}
 
 		// Output transformations are reserved for terminal branches.
 		if predecessor.outputTransformation != nil {
-			return fmt.Errorf("%w: branch %s predecessor %s has an output transformation", ErrInvalidBranch, branch.id, predecessor.id)
-		}
-
-		// Set the topology relationships.
-		// Ensure that WithPredecessor is not called multiple times.
-		if branch.predecessor != nil {
-			return fmt.Errorf("%w: branch %s to be added to network topology already has predecessor %s",
-				ErrInvalidBranch, branch.id, branch.predecessor.id)
+			return fmt.Errorf(
+				"%w: cannot add branch %s as a successor of branch %s: predecessor has an output transformation",
+				ErrInvalidBranch, branch.id, predecessor.id,
+			)
 		}
 
 		predecessor.successors = append(predecessor.successors, branch)
@@ -199,4 +216,38 @@ func (n *Network) branchSeq() iter.Seq[*Branch] {
 			}
 		}
 	}
+}
+
+// validateBranchConformance checks whether a branch in topology
+// conforms to forward and backward processing constraints.
+//
+// It is intended to be called after constructing the network topology
+// and before processing the network.
+//
+// The following constraints must be satisfied:
+//
+//   - Branch must contain at least one layer.
+//   - Only terminal branches may have output transformations.
+//   - A Softmax output transformation cannot be configured when
+//     the final layer is a Softmax layer.
+func validateBranchConformance(branch *Branch) error {
+	if branch == nil {
+		return fmt.Errorf("%w: branch is nil", ErrInvalidBranch)
+	}
+
+	if len(branch.layers) == 0 {
+		return fmt.Errorf("%w: branch %s has zero layers", ErrInvalidBranch, branch.id)
+	}
+
+	if len(branch.successors) > 0 && branch.outputTransformation != nil {
+		return fmt.Errorf("%w: non-terminal branch %s has an output transformation", ErrInvalidBranch, branch.id)
+	}
+
+	finalLayer := branch.layers[len(branch.layers)-1]
+	if isSoftmaxLayer(finalLayer) && branch.SoftmaxOutputTransformation() {
+		return fmt.Errorf("%w: branch %s has both a final Softmax layer and a Softmax output transformation",
+			ErrInvalidBranch, branch.id)
+	}
+
+	return nil
 }

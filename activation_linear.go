@@ -16,3 +16,5 @@ func (LinearActivation) ModelDTO() *ModelActivationDTO {
 		TypeID: LinearActivationTypeID,
 	}
 }
+
+var _ Activation = LinearActivation{}
