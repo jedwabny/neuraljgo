@@ -28,6 +28,9 @@ const (
 // Branch is a sequential processing path within a Network.
 // It receives input from its predecessor or directly from the network input
 // when it is a root branch. Its successors consume the branch output.
+//
+// Non-root branches extend their predecessors processing paths
+// and can produce distinct network outputs.
 type Branch struct {
 	id BranchID
 

@@ -23,8 +23,8 @@ type DenseLayer struct {
 // NewDenseLayer creates a fully connected layer with the given input size,
 // output size, activation and optional configuration.
 //
-// By default, it uses He initialization for ReLUActivation and Xavier
-// initialization for all other activations.
+// By default, it uses He initializer for ReLUActivation
+// and Xavier initializer for all other activations.
 // WithHeInitializer and WithXavierInitializer override this selection.
 //
 // If multiple initializer options are provided, the last one takes precedence.
