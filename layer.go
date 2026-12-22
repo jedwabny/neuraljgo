@@ -34,7 +34,7 @@ type Layer interface {
 	// Parameters returns the layer parameters for model serialization.
 	Parameters() *ModelLayerParametersDTO
 
-	// RestoreParameters restores the layer parameters from a DTO.
+	// restoreParameters restores the layer parameters from a DTO.
 	// It returns an error if the parameters do not match the layer structure.
 	restoreParameters(*ModelLayerParametersDTO) error
 

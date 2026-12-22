@@ -8,10 +8,22 @@ import (
 // BranchID uniquely identifies a branch within a Network.
 type BranchID string
 
+// Predefined branch identifiers used for creating and addressing network branches.
+// They do not impose any configuration on the corresponding branch and has no special meaning to Network, which treats all branches uniformly.
+//
+// The predefined values cover the most common use cases and are intended as convenient starting points.
+// The set can be extended in user code.
+//
 // BodyBranchID is a conventional identifier for a branch that serves
 // as the network input branch or is the only branch in a model.
-// It has no special meaning to Network, which treats all branches uniformly.
-const BodyBranchID BranchID = "body"
+const (
+	BodyBranchID           BranchID = "body"
+	OutputBranchID         BranchID = "output"
+	PolicyBranchID         BranchID = "policy"
+	ValueBranchID          BranchID = "value"
+	ClassificationBranchID BranchID = "classification"
+	RegressionBranchID     BranchID = "regression"
+)
 
 // Branch is a sequential processing path within a Network.
 // It receives input from its predecessor or directly from the network input
@@ -60,15 +72,15 @@ func NewBranch(id BranchID, options ...BranchOption) *Branch {
 // BranchOption configures a branch during construction.
 type BranchOption func(*Branch)
 
-// WithOutputTransformation configures the output transformation applied to the branch.
-func WithOutputTransformation(transformation Transformation) BranchOption {
+// WithBranchOutputTransformation configures the output transformation applied to the branch.
+func WithBranchOutputTransformation(transformation Transformation) BranchOption {
 	return func(b *Branch) {
 		b.outputTransformation = transformation
 	}
 }
 
 // WithSoftmaxOutputTransformation configures a Softmax transformation for the branch output.
-func WithSoftmaxOutputTransformation() BranchOption {
+func WithBranchSoftmaxOutputTransformation() BranchOption {
 	return func(b *Branch) {
 		b.outputTransformation = SoftmaxTransformation{}
 	}
