@@ -10,6 +10,7 @@ const (
 	SoftmaxLayerTypeID LayerTypeID = "softmax"
 )
 
+// ActivationTypeID identifies a built-in activation.
 type ActivationTypeID string
 
 const (
@@ -35,6 +36,7 @@ func NewActivationByTypeID(typeID ActivationTypeID) (Activation, error) {
 	}
 }
 
+// LossTypeID identifies a built-in loss.
 type LossTypeID string
 
 const (
@@ -57,12 +59,25 @@ func NewLossByTypeID(typeID LossTypeID) (Loss, error) {
 	}
 }
 
+// InitializerTypeID identifies a built-in layer initializer.
 type InitializerTypeID string
 
 const (
 	HeInitializerTypeID     InitializerTypeID = "he"
 	XavierInitializerTypeID InitializerTypeID = "xavier"
 )
+
+// NewInitializerByTypeID creates a built-in initializer by its type ID.
+func NewInitializerByTypeID(typeID InitializerTypeID) (Initializer, error) {
+	switch typeID {
+	case HeInitializerTypeID:
+		return HeInitializer{}, nil
+	case XavierInitializerTypeID:
+		return XavierInitializer{}, nil
+	default:
+		return nil, fmt.Errorf("unknown initializer type ID: %s", typeID)
+	}
+}
 
 // TransformationTypeID identifies a built-in branch output transformation.
 type TransformationTypeID string

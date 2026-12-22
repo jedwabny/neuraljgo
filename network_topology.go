@@ -11,7 +11,7 @@ import (
 // By default the branch is registered as the root branch and receives the network input.
 // A network can have only one root branch.
 //
-// WithPredecessor attaches the branch as a successor of an already registered branch.
+// WithTopologyPredecessor attaches the branch as a successor of an already registered branch.
 // Additional branches can be added to create separate processing paths for individual predictions.
 // A branch can have only one predecessor, but may have multiple successors.
 //
@@ -91,9 +91,9 @@ func (n *Network) AddBranch(branch *Branch, options ...TopologyOption) error {
 // TopologyOption configures how AddBranch attaches a branch to the network topology.
 type TopologyOption func(*Network, *Branch) error
 
-// WithPredecessor configures AddBranch to register the new branch
+// WithTopologyPredecessor configures AddBranch to register the new branch
 // as a successor of the already registered branch identified by predecessorID.
-func WithPredecessor(predecessorID BranchID) TopologyOption {
+func WithTopologyPredecessor(predecessorID BranchID) TopologyOption {
 	return func(network *Network, branch *Branch) error {
 		if network == nil {
 			return fmt.Errorf("%w: network is nil", ErrInvalidNetwork)
@@ -107,8 +107,10 @@ func WithPredecessor(predecessorID BranchID) TopologyOption {
 		if branch.id == BodyBranchID {
 			return fmt.Errorf("%w: branch ID %s is reserved for root branch", ErrInvalidBranch, BodyBranchID)
 		}
+
 		// Set the topology relationships.
-		// Ensure that WithPredecessor is not called multiple times.
+
+		// Ensure that setting predecessor is not called multiple times.
 		if branch.predecessor != nil {
 			return fmt.Errorf("%w: branch %s to be added to network topology already has predecessor %s",
 				ErrInvalidBranch, branch.id, branch.predecessor.id)
